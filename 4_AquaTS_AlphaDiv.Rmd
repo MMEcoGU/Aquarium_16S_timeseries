@@ -1,0 +1,388 @@
+---
+title: "AquaTS_all_AlphaDiv"
+author: "Nicolai Verbücheln"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "output_AlphaDiv", "figures_rMD"), "/")
+)
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("dplyr", "tidyr", "tibble", "purrr", "phyloseq", "ggplot2", "breakaway", "cowplot", "car", "rstatix")
+lapply(packages, require, character.only = TRUE)
+
+# Define input and output directories
+inwd <- here("Data Submission", "Processed sequence data")
+outwd <- here("results", "output_AlphaDiv")
+rdswd <- here("results", "RDS files")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Import filtered phyloseq object and metadata
+Data.c <- readRDS(file.path(rdswd, "Data.c_filtered2.rds"))
+metadata <- readRDS(file.path(rdswd, "metadata2.rds"))
+
+```
+
+### Parameters to group by for analyses and plotting
+
+```{r, results='hide', message=FALSE, warning=F}
+
+origin.order<- c("Coral Sea", "North Sea", "Kelp Forest")
+
+colors.all <- scale_color_manual(name = "ecosystem", values = c("North Sea" = "#3288BD",
+  "Kelp Forest" = "#FDAE61",
+  "Coral Sea" = "#66C2A5"))
+
+date.order <- metadata$sampling_date
+
+```
+
+
+## Alpha diversity
+### Generate dataframe with alpha diversity indices
+
+```{r, results='hide', message=FALSE, warning=F}
+
+indexes.order<- c("Observed", "Shannon", "InvSimpson")
+
+DFalpha <- data.frame(
+  phyloseq::estimate_richness(Data.c, measures = indexes.order),
+  "Origin" = phyloseq::sample_data(Data.c)$origin,
+  "Week"= phyloseq::sample_data(Data.c)$week,
+  "sampling_date"= phyloseq::sample_data(Data.c)$sampling_date,
+  "sample_id"= phyloseq::sample_data(Data.c)$sample_id)
+
+DFalpha$Origin[DFalpha$Origin == "coral sea"] <- "Coral Sea"
+DFalpha$Origin[DFalpha$Origin == "kelp forest"] <- "Kelp Forest"
+
+DFalpha2 <- DFalpha %>%
+  mutate(Evenness = (Shannon/log(Observed)))
+DFalpha2$sample_id <- row.names(DFalpha2)
+
+```
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Pivot dataframe
+indexes.order2<- c("Observed","Shannon","InvSimpson","Evenness")
+
+DFalpha3 <- DFalpha2 %>% ungroup()%>%
+  pivot_longer(cols = indexes.order2, names_to = "Index", values_to = "Index_value")%>%
+  mutate_at("Index_value", as.numeric)%>%
+   dplyr::select(sample_id, Origin, Week, sampling_date, sample_id, Index, Index_value)
+
+DFalpha3$sampling_date <- as.Date(DFalpha3$sampling_date, format = "%d.%m.%Y")
+
+
+```
+
+#### Alpha diversity with breakaway package
+
+```{r, results='hide', message=FALSE, warning=F}
+
+otu_table <- data.frame(otu_table(Data.c)) 
+frequencytablelist <- build_frequency_count_tables(otu_table)
+head(frequencytablelist[[63]])
+plot(breakaway(frequencytablelist[[1]]))
+
+estimated_richness <- breakaway(frequencytablelist[[1]])
+
+results_df <- imap_dfr(frequencytablelist, function(df, nm) {
+  fit <- breakaway(df)
+  
+  tibble(
+    sample = nm,               
+    estimate = fit$estimate,
+    error = fit$error,
+    estimand = fit$estimand,
+    name = fit$name
+  )
+})
+
+metadata$sample <- rownames(metadata)
+results_df <- left_join(results_df, metadata, by = "sample")
+results_df$sampling_date <- as.Date(results_df$sampling_date, format = "%d.%m.%Y")
+
+results_df <- results_df %>%
+  dplyr::select(-sample_id) %>%
+  dplyr::rename(Index_value = estimate,
+         Index = name,
+         Origin = origin, 
+         Week = week,
+         sample_id = sample) %>%
+  dplyr::select(sample_id, Origin, Week, sampling_date, Index, Index_value)
+results_df$Index[results_df$Index == "breakaway"] <- "breakaway richness"
+
+
+DFalpha3_all <- rbind(DFalpha3, results_df)
+
+AlphaDiv_info <- DFalpha3_all %>%
+  group_by(Origin, Index) %>%
+  summarise(mean = mean(Index_value),
+            sd   = sd(Index_value),
+            min  = min(Index_value),
+            max = max(Index_value))
+
+#write_xlsx(AlphaDiv_info, "AlphaDiv_info.xlsx")
+
+```
+
+### Plotting of alpha diversity
+
+```{r, results='hide', message=FALSE, warning=F, fig_AlphaDiv, fig.width= 15, fig.height=20, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+common_x_limits <- as.Date(c("2024-01-01", "2025-06-30"))
+common_x_breaks <- seq(as.Date("2024-02-01"), as.Date("2025-06-01"), by = "2 months")
+
+Plot_breakaway <- DFalpha3_all %>% 
+  filter(Index == "breakaway richness") %>%
+  mutate_at(vars(Origin), factor, levels = origin.order) %>%
+  mutate_at(vars(sampling_date), as.Date) %>%
+  ggplot(aes(x = sampling_date, y = Index_value, color = Origin)) +
+  geom_point(size = 3, na.rm = TRUE) +
+  geom_smooth(method = "lm", se = TRUE, linewidth = 1.5, alpha = 0.2, na.rm = TRUE) +
+  labs(x = "sampling_date", y = "Unit") +
+  scale_x_date(limits = common_x_limits,
+               breaks = common_x_breaks,
+               date_labels = "%m-%Y",
+               expand = c(0, 0)) +
+  theme_bw() +
+  colors.all +
+  facet_wrap(vars(Index)) +
+  theme(
+    legend.position = "bottom",
+    strip.text = element_text(size = 20, face = "bold"),
+    strip.background = element_rect(colour = "black", fill = "white"),
+    axis.title.x = element_blank(),
+    legend.text = element_text(size = 20),
+    legend.title = element_text(size = 20),
+    axis.text.x = element_text(size = 18),
+    axis.title.y = element_text(size = 20),
+    axis.text.y = element_text(size = 18)
+  )
+
+Plot_Evenness <- DFalpha3_all %>% 
+  filter(Index == "Evenness") %>%
+  filter(Origin != "Reef Flat") %>%
+  mutate_at(vars(Origin), factor, levels = origin.order) %>%
+  mutate_at(vars(sampling_date), as.Date, levels = date.order) %>%
+  #mutate_at(vars(type_of_sample), factor) %>%
+  ggplot(aes(x = sampling_date, y = Index_value, color = Origin))+
+  geom_point(size = 3, na.rm = TRUE)+
+  geom_smooth(method = "lm", se = TRUE, linewidth = 1.5, alpha = 0.2, na.rm = TRUE) +
+  labs(x = "sampling_date", y = "Unit") +
+  scale_x_date(limits = common_x_limits,
+               breaks = common_x_breaks,
+               date_labels = "%m-%Y",
+               expand = c(0, 0)) +
+  theme_bw()+
+  #ggtitle("Differences in alpha diversity")+
+  colors.all +
+  facet_wrap(vars(Index))+
+  theme(legend.position = "bottom",
+          strip.text = element_text(size = 20, face = "bold"),
+          strip.background = element_rect(colour = "black", fill = "white"),
+          axis.title.x = element_blank(),
+          legend.text = element_text(size = 20),
+          legend.title = element_text(size = 20),
+          axis.text.x = element_text(size = 18),
+    axis.title.y = element_text(size = 20),
+    axis.text.y = element_text(size = 18))
+
+
+```
+
+
+# Arrange plots with bacterial abundance plot
+
+```{r, results='hide', message=FALSE, warning=FALSE, fig_alpha_abund, fig.width= 25, fig.height=28, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+Plot_counts_all <- readRDS("Plot_counts_big.RDS")
+
+library(cowplot)
+
+# Extract shared legend
+alpha_legend <- cowplot::get_legend(
+  Plot_breakaway +
+    theme(legend.position = "bottom",
+          legend.title = element_text(size = 40),
+          legend.text = element_text(size = 38),
+          legend.key.size = unit(0.8, "cm"),
+          legend.spacing.x = unit(0.25, "cm")
+))
+
+# Remove legends
+Plot_counts_clean <- Plot_counts_all +
+  theme(legend.position = "none",
+        axis.title.y = element_text(size = 40),
+        axis.text.x = element_text(size = 35),
+        axis.text.y = element_text(size = 35),
+        strip.text = element_text(size = 40, face = "bold"),
+        plot.margin = margin(5, 5, 5, 5))
+
+Plot_breakaway_clean <- Plot_breakaway +
+  theme(legend.position = "none",
+        axis.title.y = element_text(size = 40),
+        axis.text.x = element_text(size = 35),
+        axis.text.y = element_text(size = 35),
+        strip.text = element_text(size = 40, face = "bold"),
+        plot.margin = margin(5, 5, 5, 5))
+
+Plot_Evenness_clean <- Plot_Evenness +
+  theme(legend.position = "none",
+        axis.title.y = element_text(size = 40),
+        axis.text.x = element_text(size = 35),
+        axis.text.y = element_text(size = 35),
+        strip.text = element_text(size = 40, face = "bold"),
+        plot.margin = margin(5, 5, 5, 5))
+
+# Align actual plotting areas
+aligned_alpha <- cowplot::align_plots(
+  Plot_counts_clean,
+  Plot_breakaway_clean,
+  Plot_Evenness_clean,
+  align = "v",
+  axis = "l"
+)
+
+p_counts <- aligned_alpha[[1]]
+p_breakaway <- aligned_alpha[[2]]
+p_evenness <- aligned_alpha[[3]]
+
+# Combine aligned plots
+alpha_main <- cowplot::plot_grid(
+  p_counts,
+  p_breakaway,
+  p_evenness,
+  ncol = 1,
+  rel_heights = c(1, 1, 1),
+  align = "v",
+  axis = "l"
+)
+
+# Add one shared legend at bottom
+Plot_alpha_abund <- cowplot::plot_grid(
+  alpha_main,
+  alpha_legend,
+  ncol = 1,
+  rel_heights = c(1, 0.08)
+)
+
+Plot_alpha_abund
+
+```
+
+
+# Testing stability within each tank
+
+```{r, results='show', message=FALSE, warning=FALSE}
+
+AlphaDiv_trends <- DFalpha3_all %>%
+  filter(!is.na(Index_value)) %>%
+  group_by(Index, Origin) %>%
+  group_modify(~ {
+
+    d <- .x %>%
+      mutate(time_weeks = as.numeric(sampling_date - min(sampling_date)) / 7)
+
+    # Null model: no temporal trend
+    m0 <- lm(Index_value ~ 1, data = d)
+
+    # Alternative model: linear temporal trend
+    m1 <- lm(Index_value ~ time_weeks, data = d)
+
+    test <- anova(m0, m1)
+    ci <- confint(m1)["time_weeks", ]
+
+    tibble(
+      n = nrow(d),
+      slope_per_week = coef(m1)["time_weeks"],
+      CI_lower = ci[1],
+      CI_upper = ci[2],
+      F = test$F[2],
+      p_value = test$`Pr(>F)`[2],
+      R2 = summary(m1)$r.squared
+    )
+  }) %>%
+  ungroup()
+
+AlphaDiv_trends <- AlphaDiv_trends %>%
+  mutate(p_adj = p.adjust(p_value, method = "BH"))
+
+print(AlphaDiv_trends, n=16)
+
+```
+
+# Testing for differences between tanks
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+shapiro_results <- DFalpha3_all %>%
+  group_by(Index, Origin) %>%
+  summarise(
+    shapiro_p = shapiro.test(Index_value)$p.value,
+    .groups = "drop"
+  )
+print(shapiro_results)
+
+levene_results <- DFalpha3_all %>%
+  group_by(Index) %>%
+  summarise(
+    levene_p = leveneTest(Index_value ~ Origin)$`Pr(>F)`[1]
+  )
+print(levene_results)
+
+# Kruskal-Wallis
+kruskal_results <- DFalpha3_all %>%
+  group_by(Index) %>%
+  summarise(
+    kruskal_p = kruskal.test(Index_value ~ Origin)$p.value
+  )
+print(kruskal_results)
+
+pairwise_results <- DFalpha3_all %>%
+  group_by(Index) %>%
+  pairwise_wilcox_test(
+    Index_value ~ Origin,
+    p.adjust.method = "BH"
+  )
+print(pairwise_results, n= 30)
+
+#write_xlsx(pairwise_results, "AlphaDiv_pairwisecomparison.xlsx")
+
+```

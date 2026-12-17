@@ -1,0 +1,181 @@
+---
+title: "AquaTS_all_cleanup"
+author: "Nicolai Verbücheln"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(echo = TRUE, fig.path = paste0(here("results", "outputs_all", "figures_rMD"),"/"))
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("phyloseq", "dplyr", "tidyr", "tibble", "readxl", "Biostrings", "ggplot2", "data.table")
+lapply(packages, require, character.only = TRUE)
+
+inwd <- here::here("Data Submission", "Processed sequence data")
+outwd <- here("results", "outputs_all")
+rdswd <- here("results", "RDS files")
+
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+dir.create(rdswd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Import ASV table
+asv_table <- read.table(
+  file = file.path(inwd, "ASV_table_filtered.tsv"),
+  header = TRUE,
+  sep = "\t",
+  row.names = 1
+)
+
+# Import taxonomy
+taxonomy_sbdi_gtdb <- read.table(
+  file = file.path(inwd, "ASV_tax.sbdi-gtdb_filtered.tsv"),
+  header = TRUE,
+  sep = "\t",
+  row.names = 1
+)
+
+# Import sequences
+asv_seq <- Biostrings::readDNAStringSet(
+  filepath = file.path(inwd, "ASV_seqs_filtered.fasta"),
+  format = "fasta"
+)
+
+# Import metadata
+metadata <- read_excel(
+  here("data", "metadata", "metadata.xlsx"),
+  col_names = TRUE,
+  sheet = "Extra"
+)
+
+```
+
+
+### Preparation of metadata
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Preparation of metadata
+metadata <- metadata[, c(2,7,9)]
+rownames(metadata) <- metadata$MMEco_ID
+colnames(metadata) <- c("sample_id", "additional_IDs", "sampling_date")
+
+metadata <- metadata %>% 
+  separate(col = additional_IDs,
+    into = c("year", "week", "origin"),
+    sep = "_",
+    remove = FALSE)
+
+metadata <- metadata %>%
+  tidyr::unite(
+    col = combined_id,
+    sample_id, additional_IDs,
+    sep = "_",
+    remove = FALSE
+  )
+
+metadata <- metadata %>%
+  mutate(origin = case_when(
+    origin == "shark" ~ "Coral Sea",
+    origin == "coral" ~ "Reef Flat",
+    origin == "cod" ~ "North Sea",
+    origin == "seaweed" ~ "Kelp Forest",
+    TRUE ~ as.character(origin)  # keep any unmatched entries unchanged
+  ))
+
+metadata <- metadata %>%
+  filter(
+    origin != "Reef Flat",
+    !grepl("coral", combined_id, ignore.case = TRUE)
+  )
+
+metadata <- sample_data(
+  column_to_rownames(metadata, var = "combined_id")
+)
+
+```
+
+### Assembly of phyloseq object
+
+```{r, results='hide', message=FALSE}
+
+# Assembly phyloseq object with files so far
+Data <- phyloseq::phyloseq(
+  phyloseq::otu_table(asv_table, taxa_are_rows = TRUE),
+  phyloseq::tax_table(as.matrix(taxonomy_sbdi_gtdb)),
+  phyloseq::sample_data(metadata),
+  #phyloseq::phy_tree(tree),
+  phyloseq::refseq(asv_seq)
+  
+)
+
+# Remove samples containing "coral" in their sample name
+# or belonging to the Reef Flat ecosystem
+Data <- prune_samples(
+  !grepl("coral", sample_names(Data), ignore.case = TRUE) &
+  !(sample_data(Data)$origin %in% "Reef Flat"),
+  Data
+)
+
+# Remove ASVs that are absent from all remaining samples
+Data <- phyloseq::prune_taxa(
+  phyloseq::taxa_sums(Data) > 0,
+  Data
+)
+
+#Data <- merge_phyloseq(Data, metadata)
+
+# Modification of taxonomy table
+#Dummy_Tax <- data.frame(tax_table(Data)) 
+tax_table(Data) <- tax_table(Data)[, c(1, 3:10)]
+
+# Align taxonomy table just to be safe (not strictly necessary here, but good hygiene)
+tax_table(Data) <- tax_table(Data)[taxa_names(Data), ]
+
+
+# Sequence count per sample
+sort(sample_sums(Data))
+# Count of phyla
+#table(tax_table(Data.c)[, "Phylum"])
+
+```
+
+
+## Export of files for further analysis
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+saveRDS(Data, file = file.path(rdswd, "Data.c_filtered2.rds"))
+saveRDS(metadata, file = file.path(rdswd, "metadata2.rds"))
+
+```

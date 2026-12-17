@@ -1,0 +1,221 @@
+---
+title: "AquaTS_all_CommComp"
+author: "Nicolai Verbücheln"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "outputs_CommComp", "figures_rMD"), "/"))
+
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("dplyr", "phyloseq", "data.table", "ggplot2", "ggpubr")
+lapply(packages, require, character.only = TRUE)
+
+# Define input and output directories
+inwd <- here("Data Submission", "Processed sequence data")
+outwd <- here("results", "outputs_CommComp")
+rdswd <- here("results", "RDS files")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Import filtered phyloseq object and metadata
+Data.c <- readRDS(file.path(rdswd, "Data.c_filtered2.rds"))
+metadata <- readRDS(file.path(rdswd, "metadata2.rds"))
+
+```
+
+### Parameters to group by for analyses and plotting
+
+```{r, results='hide', message=FALSE, warning=F}
+
+origin.order<- c("Coral Sea", "North Sea", "Kelp Forest")
+
+colors.all <- scale_color_manual(values = c("Coral Sea" = "#458B00", "North Sea" = "#3288BD", "Kelp Forest" = "#66C2A5"))
+
+#coloursWPGMA <- c("#67001F", "#9E0142", "#B2182B", "#D53E4F", "#F46D43", "#FDAE61", "#FEE08B", "#E6F598", "#ABDDA4", "#66C2A5", "#3288BD", "#5E4FA2", "#542788", "#2D004B")
+
+date.order <- metadata$sampling_date
+
+```
+
+## Community composition
+### Data preparation
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Convert to relative abundance
+OBJS1rel = phyloseq::transform_sample_counts(Data.c, function(x){x / sum(x)})
+
+# testing composition of other taxonomic ranks
+#OBJS1rel.class <- tax_glom(OBJS1rel, taxrank = "Class")
+#saveRDS(OBJS1rel.class, file = "/Users/xlauni/OneDrive - University of Gothenburg/Projects/Chapter 1 - AquaTS/results/RDS #files/OBJS1rel_class.rds")
+OBJS1rel.class <- readRDS(file.path(rdswd, "OBJS1rel_class.rds"))
+
+#OBJS1rel.fam <- tax_glom(OBJS1rel, taxrank = "Family")
+#saveRDS(OBJS1rel.fam, file = "/Users/xlauni/OneDrive - University of Gothenburg/Projects/Chapter 1 - AquaTS/results/RDS #files/OBJS1rel_fam.rds")
+OBJS1rel.fam <- readRDS(file.path(rdswd, "OBJS1rel_fam.rds"))
+
+# conversion class to dataframe
+DFOBJS1rel_class <- data.table(psmelt(OBJS1rel.class))
+DFOBJS1rel_class$Class[DFOBJS1rel_class$Abundance < 0.02] <- "Other (< 2%)" 
+DFOBJS1rel_class <- DFOBJS1rel_class[order(-Abundance)] #sort by abundance
+DFOBJS1rel_class$Class <- factor(DFOBJS1rel_class$Class, levels = unique(DFOBJS1rel_class$Class)) #sort for plotting
+
+# conversion family to dataframe
+DFOBJS1rel_fam <- data.table(psmelt(OBJS1rel.fam))
+DFOBJS1rel_fam$Family[DFOBJS1rel_fam$Abundance < 0.05] <- "Other (< 5%)" 
+DFOBJS1rel_fam <- DFOBJS1rel_fam[order(-Abundance)] #sort by abundance
+DFOBJS1rel_fam$Family <- factor(DFOBJS1rel_fam$Family, levels = unique(DFOBJS1rel_fam$Family)) #sort for plotting
+
+```
+
+### Plotting
+
+#### Helper functions for extracting, plotting and consistent colouring
+
+```{r, results='hide', message=FALSE, warning=F}
+
+colors_bcc3 <- c("#990F0FFF", "#B22C2CFF", "#CC5151FF", "#E57E7EFF", "#FFB2B2FF", "#99540FFF", "#B26F2CFF", "#CC8E51FF", "#E5B17EFF", "#FFD8B2FF", "#6B990FFF", "#85B22CFF", "#A3CC51FF", "#C3E57EFF", "#E5FFB2FF", "#0F6B99FF", "#2C85B2FF", "#51A3CCFF", "#7EC3E5FF", "#B2E5FFFF", "#260F99FF", "#422CB2FF", "#6551CCFF", "#8F7EE5FF", "#BFB2FFFF", "#FF5500FF", "#FF9932FF", "#FFCC65FF", "#FFEE99FF", "#FFFFCCFF", "#FFBCFFFF", "#FF86FFFF", "#BC00BCFF", "#860086FF", "#510051FF")
+
+colors_bcc4 <- c("#990F0FFF", "#CC5151FF", "#FFB2B2FF", "#99540FFF", "#B26F2CFF", "#CC8E51FF", "#E5B17EFF", "#FFD8B2FF", "#6B990FFF", "#85B22CFF", "#A3CC51FF", "#C3E57EFF", "#E5FFB2FF", "#0F6B99FF", "#2C85B2FF", "#51A3CCFF", "#7EC3E5FF", "#B2E5FFFF", "#260F99FF", "#422CB2FF", "#6551CCFF", "#8F7EE5FF", "#860086FF", "#BB00BBFF","#BFB2FFFF", "#FF5500FF", "#FF9932FF", "#FFCC65FF", "#FFEE99FF", "#FFFFCCFF", "#005000FF", "#008600FF", "#00BB00FF", "#00F100FF", "#86FF86FF", "#BBFFBBFF", "#FFFFFFFF", "#FFF1FFFF", "#FFBBFFFF", "#FF86FFFF", "#FF50FFFF", "#F100F1FF", "#500050FF", "#B22C2CFF", "#E57E7EFF")
+
+# Generate a consistent color palette for a given rank across all datasets
+generate_color_palette <- function(dataset, rank_column) {
+  unique_taxa <- unique(dataset[[rank_column]])
+  color_palette <- colors_bcc4
+  color_mapping <- setNames(color_palette, unique_taxa)
+  return(color_mapping)
+}
+
+
+# Define a function to process data
+extracting_data <- function(dataset, aquarium) {
+  # Extraction of data of one aquarium
+  extracted_data <- subset(dataset, dataset$origin == aquarium)
+  
+  # Conversion of sampling_data into correct format
+  extracted_data$sampling_date <- as.Date(extracted_data$sampling_date, format = "%d.%m.%Y")
+  
+  # Return the result
+  return(extracted_data)
+}
+
+# Define a function to process data
+plotting_data <- function(dataset, rank, legend_title_size, legend_text_size, X, color_mapping) {
+  
+  rank <- enquo(rank)
+  
+  # Plotting
+  Plot_data <- dataset %>% 
+    mutate_at(vars(origin), factor, levels = origin.order) %>%
+    mutate_at(vars(sampling_date), as.Date, levels = date.order) %>%
+    ggplot(aes(x = sampling_date, y = Abundance, fill = !!rank)) +
+    geom_bar(aes(), stat="identity", position = "stack") +
+    #geom_area(aes(), position = "stack", alpha = 0.9, stat="identity")+
+    scale_x_date(date_labels = "%m-%Y", date_breaks = "1 month") +
+    theme_bw() +
+    ylab("Relative Abundance") +
+    xlab("") +
+    facet_wrap(vars(origin)) +
+      scale_x_date(date_labels = "%m-%Y", date_breaks = "3 month") +
+    scale_fill_manual(values = color_mapping) +  # Use the global color mapping here
+    guides(fill = guide_legend(ncol = X)) +
+    theme(legend.position = "right",
+          legend.key.size = unit(0.5, 'cm'),
+          legend.title = element_text(size = legend_title_size),
+          legend.text = element_text(size = legend_text_size),
+          strip.text = element_text(size = 45, face = "bold"),
+          axis.title.x=element_blank(), 
+          axis.text.x = element_text(size = 40),
+          axis.title.y = element_text(size = 45),
+          axis.text.y = element_text(size = 40),
+          strip.background = element_rect(colour="black", fill="white"))
+  
+  # Return the result
+  return(Plot_data)
+}
+
+```
+
+#### Whole community on class level
+
+```{r, results='hide', message=FALSE, warning=F}
+
+class_colors <- generate_color_palette(DFOBJS1rel_class, "Class")
+
+Class_coralsea <- extracting_data(DFOBJS1rel_class, "Coral Sea")
+Class_NorthSea <- extracting_data(DFOBJS1rel_class, "North Sea")
+Class_kelpforest <- extracting_data(DFOBJS1rel_class, "Kelp Forest")
+
+Plot_class_coralsea <- plotting_data(Class_coralsea, Class, 28, 25, 1, class_colors)
+Plot_class_NorthSea <- plotting_data(Class_NorthSea, Class, 28, 25, 1, class_colors)
+Plot_class_kelpforest <- plotting_data(Class_kelpforest, Class, 28, 25, 1, class_colors)
+
+```
+```{r, results='hide', message=FALSE, warning=F, fig_CC_class_tanks, fig.width= 30, fig.height=30, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+Plot_class <- ggarrange(Plot_class_coralsea, Plot_class_NorthSea, Plot_class_kelpforest, nrow = 3, common.legend = FALSE, legend="right", align = "hv")
+
+```
+
+
+#### Whole community on family level
+
+```{r, results='hide', message=FALSE, warning=F}
+
+family_colors <- generate_color_palette(DFOBJS1rel_fam, "Family")
+
+family_coralsea <- extracting_data(DFOBJS1rel_fam, "Coral Sea")
+family_NorthSea <- extracting_data(DFOBJS1rel_fam, "North Sea")
+family_kelpforest <- extracting_data(DFOBJS1rel_fam, "Kelp Forest")
+
+Plot_family_coralsea <- plotting_data(family_coralsea, Family, 28, 25, 1, family_colors)
+Plot_family_NorthSea <- plotting_data(family_NorthSea, Family, 28, 25, 1, family_colors)
+Plot_family_kelpforest <- plotting_data(family_kelpforest, Family, 28, 25, 1, family_colors)
+
+```
+```{r, results='hide', message=FALSE, warning=F, fig_CC_fam_tanks, fig.width= 25, fig.height=28, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+Plot_fam <- ggarrange(Plot_family_coralsea, Plot_family_NorthSea, Plot_family_kelpforest, nrow = 3, common.legend = FALSE, legend="right", align = "hv")
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_CC_class_fam, fig.width= 60, fig.height=30, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+ggarrange(Plot_class, Plot_fam, nrow = 1, common.legend = FALSE, legend="right", align = "hv")
+
+```

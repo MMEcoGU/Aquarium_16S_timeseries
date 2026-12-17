@@ -1,0 +1,1094 @@
+---
+title: "AquaTS_clustering"
+author: "Nicolai Verbücheln"
+date: "2026-09-14"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "output_clustering", "figures_rMD"), "/")
+)
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("dplyr", "tidyr", "tibble", "phyloseq", "ggplot2", "Mfuzz", "Biobase", "ggpubr")
+lapply(packages, require, character.only = TRUE)
+
+# Define input and output directories
+inwd <- here("Data Submission", "Processed sequence data")
+outwd <- here("results", "output_clustering")
+rdswd <- here("results", "RDS files")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+Data.c <- readRDS(file.path(rdswd, "Data.c_filtered2.rds"))
+metadata <- readRDS(file.path(rdswd, "metadata2.rds"))
+
+# Import environmental parameters
+Env_parameters_all <- readRDS(here("documents", "RMarkdown", "Env_parameters.rds"))
+
+Env_parameters_all$origin[Env_parameters_all$origin == "kelp forest"] <- "Kelp Forest"
+Env_parameters_all$origin[Env_parameters_all$origin == "reef flat"] <- "Reef Flat"
+
+# Remove Reef Flat environmental data
+Env_parameters_all <- Env_parameters_all %>%
+  filter(origin != "Reef Flat")
+
+```
+
+### Parameters to group by for analyses and plotting
+
+```{r, results='hide', message=FALSE, warning=F}
+
+origin.order<- c("Coral Sea", "North Sea", "Kelp Forest")
+
+colors.all <- scale_color_manual(values = c("North Sea" = "#3288BD", "Kelp Forest" = "#FDAE61","Coral Sea" = "#66C2A5"))
+
+date.order <- metadata$sampling_date
+
+```
+
+### Data formating
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Calculate relative abundances
+OBJS1rel = phyloseq::transform_sample_counts(Data.c, function(x){x / sum(x)})
+
+# Subset dataset by ecosystem
+## Coral Sea
+OBJS1rel_coralsea <- subset_samples(OBJS1rel, origin == "Coral Sea")
+otu_mat_coralsea <- as(otu_table(OBJS1rel_coralsea), "matrix")
+if (!taxa_are_rows(OBJS1rel_coralsea)) otu_mat_coralsea <- t(otu_mat_coralsea)
+
+## North Sea
+OBJS1rel_NS <- subset_samples(OBJS1rel, origin == "North Sea")
+otu_mat_NS <- as(otu_table(OBJS1rel_NS), "matrix")
+if (!taxa_are_rows(OBJS1rel_NS)) otu_mat_NS <- t(otu_mat_NS)
+
+## kelp forest
+OBJS1rel_kelp <- subset_samples(OBJS1rel, origin == "Kelp Forest")
+otu_mat_kelp <- as(otu_table(OBJS1rel_kelp), "matrix")
+if (!taxa_are_rows(OBJS1rel_kelp)) otu_mat_kelp <- t(otu_mat_kelp)
+
+# Remove ASVs which do not reach 1%/5% at least once in the respective dataset
+# Check how many are left for 5% threshold
+
+## Coral Sea
+otu_mat_coralsea_filt <- otu_mat_coralsea[
+  apply(otu_mat_coralsea, 1, max, na.rm = TRUE) >= 0.05,
+]
+
+otu_mat_coralsea_filt2 <- otu_mat_coralsea[
+  apply(otu_mat_coralsea, 1, max, na.rm = TRUE) >= 0.01,
+]
+
+nrow(otu_mat_coralsea)
+nrow(otu_mat_coralsea_filt)
+nrow(otu_mat_coralsea_filt2)
+
+## North Sea
+otu_mat_NS_filt <- otu_mat_NS[
+  apply(otu_mat_NS, 1, max, na.rm = TRUE) >= 0.05,
+]
+
+otu_mat_NS_filt2 <- otu_mat_NS[
+  apply(otu_mat_NS, 1, max, na.rm = TRUE) >= 0.01,
+]
+
+nrow(otu_mat_NS)
+nrow(otu_mat_NS_filt)
+nrow(otu_mat_NS_filt2)
+
+## Kelp forest
+otu_mat_kelp_filt <- otu_mat_kelp[
+  apply(otu_mat_kelp, 1, max, na.rm = TRUE) >= 0.05,
+]
+
+otu_mat_kelp_filt2 <- otu_mat_kelp[
+  apply(otu_mat_kelp, 1, max, na.rm = TRUE) >= 0.01,
+]
+
+nrow(otu_mat_kelp)
+nrow(otu_mat_kelp_filt)
+nrow(otu_mat_kelp_filt2)
+
+# => 1% threshold more informative
+
+# Correctly order columns chronologically in dataframe using metadata
+metadata_df <- data.frame(metadata)
+metadata_df$sampling_date <- as.Date(
+  metadata_df$sampling_date,
+  format = "%d.%m.%Y"
+)
+metadata_df$fullID <- rownames(metadata_df)
+
+## Coral Sea
+coralsea_order <- metadata_df %>%
+  dplyr::filter(origin == "Coral Sea") %>%
+  dplyr::arrange(sampling_date) %>%
+  dplyr::pull(fullID)
+
+otu_mat_coralsea_filt2 <- otu_mat_coralsea_filt2[, coralsea_order]
+colnames(otu_mat_coralsea_filt2)
+
+## North Sea
+NS_order <- metadata_df %>%
+  dplyr::filter(origin == "North Sea") %>%
+  dplyr::arrange(sampling_date) %>%
+  dplyr::pull(fullID)
+otu_mat_NS_filt2 <- otu_mat_NS_filt2[, NS_order]
+colnames(otu_mat_NS_filt2)
+
+## Kelp forest
+kelp_order <- metadata_df %>%
+  dplyr::filter(origin == "Kelp Forest") %>%
+  dplyr::arrange(sampling_date) %>%
+  dplyr::pull(fullID)
+
+otu_mat_kelp_filt2 <- otu_mat_kelp_filt2[, kelp_order]
+colnames(otu_mat_kelp_filt2)
+
+```
+
+# Clustering
+## Coral Sea
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Convert matrix to expression set (needed as input for clustering)
+coralsea_eset <- ExpressionSet(
+  assayData = as.matrix(otu_mat_coralsea_filt2)
+)
+
+# Standardize
+## Clustering focusses on the shape of each ASV's temporal trajectory rather than its absolute abundance
+coralsea_eset_std <- Mfuzz::standardise(coralsea_eset)
+
+# Estimated fuzzification parameter
+m_coralsea <- Mfuzz::mestimate(coralsea_eset_std)
+m_coralsea
+
+# How many clusters do we need?
+## Different parameters need to compared here for different numbers of clusters
+set.seed(123)
+
+### Dmin calculates the minimum centroid distance for a range of cluster numbers to facilitate the estimation of optimised cluster numbers
+### What to look out for? Reasonably separated cluster centroids avoiding solutions producing very similar centroids
+### Clusters should represent genuinely different temporal trajectories
+### Look for elbow structure in the graph and further inspect those cluster numbers
+
+Dmin_coralsea <- Mfuzz::Dmin(
+  coralsea_eset_std,
+  m = m_coralsea,
+  crange = 2:12,
+  repeats = 20,
+  visu = TRUE
+)
+
+### cselection repeats soft clustering for detection of empty clusters to facilitate estimation of optimised number of clusters
+### What to look out for? All/most requested clusters are consistently non-empty
+## Empty/unstable clusters suggest c is too high
+
+cselect_coralsea <- Mfuzz::cselection(
+  coralsea_eset_std,
+  m = m_coralsea,
+  crange = 2:12,
+  repeats = 20,
+  visu = TRUE
+)
+
+```
+```{r, results='hide', message=FALSE, warning=F, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_clusters, fig.width=10, fig.height=10, results='hide'}
+
+# Soft clustering using different cluster numbers (here 4,5,6 and 7)
+
+mfuzz_coralsea_4 <- Mfuzz::mfuzz(
+  coralsea_eset_std,
+  c = 4,
+  m = m_coralsea
+)
+
+mfuzz_coralsea_5 <- Mfuzz::mfuzz(
+  coralsea_eset_std,
+  c = 5,
+  m = m_coralsea
+)
+
+mfuzz_coralsea_6 <- Mfuzz::mfuzz(
+  coralsea_eset_std,
+  c = 6,
+  m = m_coralsea
+)
+
+mfuzz_coralsea_7 <- Mfuzz::mfuzz(
+  coralsea_eset_std,
+  c = 7,
+  m = m_coralsea
+)
+
+### Cluster size 
+### Avoid clusters containing only 1-2 ASVs uncless exceptionally distinct since tiny clusters may indicate over-splitting
+table(mfuzz_coralsea_4$cluster) # 13, 10, 19, 18
+table(mfuzz_coralsea_5$cluster) # 10, 13, 5, 15, 17
+table(mfuzz_coralsea_6$cluster) # 10, 5, 3, 10, 22, 10
+table(mfuzz_coralsea_7$cluster) # 3, 10, 5, 16, 11, 7, 8
+
+### Membership strength
+### What to look out for? High median/max membership and a good proportion of ASVs with membership >= 0.7
+
+### Core ASVs per cluster
+### Shows that ASVs can be assigned reasonably well and a cluster with many weakly assigned ASVs is less convincing
+
+# Overview table
+summarize_mfuzz <- function(cl, c, core_threshold = 0.7) {
+  
+  maxmem <- apply(cl$membership, 1, max)
+  
+  # Per-cluster information
+  per_cluster <- data.frame(
+    cluster = cl$cluster,
+    membership = maxmem
+  ) %>%
+    dplyr::group_by(cluster) %>%
+    dplyr::summarise(
+      n_total = dplyr::n(),
+      n_core = sum(membership >= core_threshold),
+      proportion_core = n_core / n_total,
+      median_membership = median(membership),
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(c = c, .before = 1)
+  
+  # Overall information for each cluster solution
+  overall <- data.frame(
+    c = c,
+    smallest_cluster = min(per_cluster$n_total),
+    largest_cluster = max(per_cluster$n_total),
+    median_membership = median(maxmem),
+    mean_membership = mean(maxmem),
+    n_core = sum(maxmem >= core_threshold),
+    proportion_core = mean(maxmem >= core_threshold)
+  )
+  
+  list(
+    overall = overall,
+    per_cluster = per_cluster
+  )
+}
+
+res4 <- summarize_mfuzz(mfuzz_coralsea_4, 4)
+res5 <- summarize_mfuzz(mfuzz_coralsea_5, 5)
+res6 <- summarize_mfuzz(mfuzz_coralsea_6, 6)
+res7 <- summarize_mfuzz(mfuzz_coralsea_7, 7)
+
+cluster_comparison <- dplyr::bind_rows(
+  res4$overall,
+  res5$overall,
+  res6$overall,
+  res7$overall
+)
+cluster_comparison
+
+cluster_support_all <- dplyr::bind_rows(
+  res4$per_cluster,
+  res5$per_cluster,
+  res6$per_cluster,
+  res7$per_cluster
+)
+cluster_support_all
+
+# ====> Cluster numbers of 6 and 7 seem to be the best, strongest membership support in all but one cluster but especially in the small ones
+# ===> Deciding criterion is temporal profiles
+
+### Inspect temporal profiles
+### Cluster centroids should show recognizably different patterns 
+### Avoid two clusters with almost identical patterns -> indicates too many clusters
+### Avoid combining clearly different patterns into one cluster -> indicates too few clusters
+
+mfuzz_coralsea_6$centers
+mfuzz_coralsea_7$centers
+
+Mfuzz::mfuzz.plot(
+  coralsea_eset_std,
+  cl = mfuzz_coralsea_6,
+  mfrow = c(3, 3),
+  time.labels = colnames(Biobase::exprs(coralsea_eset_std)),
+  new.window = FALSE
+)
+
+# Cluster 1 and 4: early-mid time-series but heterogeneous
+# Cluster 2 and 3: highly specific transient peaks
+# Cluster 5: broad group with more activity toward later part of time-series
+# Cluster 6: relatively coherent later peak
+
+Mfuzz::mfuzz.plot(
+  coralsea_eset_std,
+  cl = mfuzz_coralsea_7,
+  mfrow = c(3, 4),
+  time.labels = colnames(Biobase::exprs(coralsea_eset_std)),
+  new.window = FALSE
+)
+
+# Cluster 1 and 3 consists only of sparse, sharp transient peaks
+# Cluster 5-7 all emphasize activity later in the time-series
+#=> finer subdivision, rather than clearly new broad temporal trajectory
+
+## => cluster number 6 is the way to go
+
+```
+
+# Extract cluster assignment and membership for each ASV
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Extract cluster assignment and membership for each ASV
+coralsea_clusters <- data.frame(
+  ASV = names(mfuzz_coralsea_6$cluster),
+  cluster = mfuzz_coralsea_6$cluster,
+  membership = apply(mfuzz_coralsea_6$membership, 1, max)
+)
+
+# Add whether ASV is a core member
+coralsea_clusters <- coralsea_clusters %>%
+  dplyr::mutate(
+    core = membership >= 0.7
+  )
+
+# Add taxonomy
+tax_coralsea <- as.data.frame(
+  as(tax_table(OBJS1rel_coralsea), "matrix")
+)
+tax_coralsea$ASV <- rownames(tax_coralsea)
+
+coralsea_clusters_tax <- coralsea_clusters %>%
+  dplyr::left_join(
+    tax_coralsea,
+    by = "ASV"
+  )
+coralsea_clusters_tax <- coralsea_clusters_tax[,1:11]
+
+max_abundance <- apply(otu_mat_coralsea_filt2, 1, max, na.rm = TRUE)
+coralsea_clusters_tax$max_relative_abundance <- max_abundance[coralsea_clusters_tax$ASV]
+
+# Convert ASV x sample matrix to long format
+coralsea_long <- as.data.frame(otu_mat_coralsea_filt2) %>%
+  tibble::rownames_to_column("ASV") %>%
+  tidyr::pivot_longer(
+    cols = -ASV,
+    names_to = "sample",
+    values_to = "relative_abundance"
+  )
+
+coralsea_long <- coralsea_long %>%
+  dplyr::left_join(
+    coralsea_clusters %>%
+      dplyr::select(ASV, cluster, membership, core),
+    by = "ASV"
+  )
+
+coralsea_cluster_abundance <- coralsea_long %>%
+  dplyr::group_by(sample, cluster) %>%
+  dplyr::summarise(
+    relative_abundance = sum(relative_abundance, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+coralsea_cluster_abundance <- coralsea_cluster_abundance %>%
+  dplyr::left_join(
+    metadata_df %>%
+      dplyr::select(fullID, sampling_date),
+    by = c("sample" = "fullID")
+  ) %>%
+  dplyr::arrange(sampling_date, cluster)
+
+coralsea_cluster_abundance$sampling_date <-
+  as.Date(coralsea_cluster_abundance$sampling_date)
+
+coralsea_cluster_abundance$origin <- "Coral Sea"
+
+coralsea_cluster_abundance <- coralsea_cluster_abundance %>%
+  dplyr::mutate(cluster_label = paste0("CS", cluster))
+
+# Strongly assigned ASVs by abundance and cluster
+coralsea_clusters_tax %>%
+  dplyr::filter(core) %>%
+  dplyr::arrange(cluster, desc(max_relative_abundance)) %>%
+  dplyr::select(cluster, ASV, membership, max_relative_abundance, Phylum, Family, Genus)
+
+```
+
+### Plotting 
+
+```{r, results='hide', message=FALSE, warning=F, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_clusters_time_coralsea, fig.width=15, fig.height=6, results='hide'}
+
+# Addition of second y-axis with temperature values
+coralsea_cluster_abundance <- coralsea_cluster_abundance %>%
+  mutate(sampling_date = as.Date(sampling_date))
+
+coralsea_temperature <- Env_parameters_all %>%
+  filter(origin == "Coral Sea",
+         parameters == "temperature_[°C]",
+         sampling_date >= as.Date("2024-01-15")) %>%
+  dplyr::select(sampling_date, values) %>%
+  dplyr::rename(temperature = values) %>%
+  filter(!is.na(temperature))
+
+# Primary y-axis range
+temp_min <- 5
+temp_max <- 30
+y_min <- 0
+y_max <- 1
+
+temp_to_y <- function(x) (x - temp_min) / (temp_max - temp_min)
+y_to_temp <- function(x) x * (temp_max - temp_min) + temp_min
+
+#colors_coral <- c("#990F0FFF", "#51A3CCFF", "#A3CC51FF", "#6551CCFF", "#FF9932FF", "#BB00BBFF")
+colors_coral <- c("#005000FF", "#008600FF", "#6B990FFF", "#A3CC51FF", "#C3E57EFF", "#00BB00FF")
+
+plot_cluster_coralsea <- ggplot(
+  coralsea_cluster_abundance,
+  aes(x = sampling_date, y = relative_abundance, fill = factor(cluster_label))) +
+  geom_area() +
+  geom_line(data = coralsea_temperature, aes(x = sampling_date, y = temp_to_y(temperature)), inherit.aes = FALSE, color = "black", linewidth = 1) +
+  scale_fill_manual(values = colors_coral) +
+  scale_x_date(date_labels = "%m-%Y", date_breaks = "3 months") +
+  scale_y_continuous(name = "Cumulative relative abundance", limits = c(0, y_max), sec.axis = sec_axis(~ y_to_temp(.), name = "Temperature (°C)"))+
+  labs(x = "Sampling date", y = "Cumulative relative abundance", fill = "Cluster") +
+  facet_wrap(vars(origin)) +
+  theme_bw() +
+  guides(
+    fill = guide_legend(nrow = 1, byrow = TRUE)
+  ) +
+  theme(legend.position = "bottom",
+        legend.box = "horizontal",
+        legend.key.size = unit(0.8, "cm"),
+        legend.spacing.x = unit(0.25, "cm"),
+          #legend.key.height = unit(0.5, 'cm'),
+          #legend.key.width = unit(0.5, 'cm'),
+          legend.title = element_text(size = 26),
+          legend.text = element_text(size = 24),
+          strip.text = element_text(size = 30, face = "bold"),
+          axis.title.x=element_blank(), 
+          axis.text.x = element_text(size = 26),
+          axis.title.y = element_text(size = 29),
+          axis.text.y = element_text(size = 26),
+          strip.background = element_rect(colour="black", fill="white"))
+plot_cluster_coralsea
+
+
+```
+
+## North Sea
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Convert matrix to expression set (needed as input for clustering)
+NS_eset <- ExpressionSet(
+  assayData = as.matrix(otu_mat_NS_filt2)
+)
+
+# Standardize
+## Clustering focusses on the shape of each ASV's temporal trajectory rather than its absolute abundance
+NS_eset_std <- Mfuzz::standardise(NS_eset)
+
+# Estimated fuzzification parameter
+m_NS <- Mfuzz::mestimate(NS_eset_std)
+m_NS
+
+# How many clusters do we need?
+## Different parameters need to compared here for different numbers of clusters
+set.seed(123)
+
+### Dmin calculates the minimum centroid distance for a range of cluster numbers to facilitate the estimation of optimised cluster numbers
+### What to look out for? Reasonably separated cluster centroids avoiding solutions producing very similar centroids
+### Clusters should represent genuinely different temporal trajectories
+### Look for elbow structure in the graph and further inspect those cluster numbers
+
+Dmin_NS <- Mfuzz::Dmin(
+  NS_eset_std,
+  m = m_NS,
+  crange = 2:12,
+  repeats = 20,
+  visu = TRUE
+)
+
+### cselection repeats soft clustering for detection of empty clusters to facilitate estimation of optimised number of clusters
+### What to look out for? All/most requested clusters are consistently non-empty
+## Empty/unstable clusters suggest c is too high
+
+cselect_NS <- Mfuzz::cselection(
+  NS_eset_std,
+  m = m_NS,
+  crange = 2:12,
+  repeats = 20,
+  visu = TRUE
+)
+
+# Soft clustering using cluster numbers 6-10
+
+mfuzz_NS_6 <- Mfuzz::mfuzz(
+  NS_eset_std,
+  c = 6,
+  m = m_NS
+)
+
+mfuzz_NS_7 <- Mfuzz::mfuzz(
+  NS_eset_std,
+  c = 7,
+  m = m_NS
+)
+
+mfuzz_NS_8 <- Mfuzz::mfuzz(
+  NS_eset_std,
+  c = 8,
+  m = m_NS
+)
+
+mfuzz_NS_9 <- Mfuzz::mfuzz(
+  NS_eset_std,
+  c = 9,
+  m = m_NS
+)
+
+mfuzz_NS_10 <- Mfuzz::mfuzz(
+  NS_eset_std,
+  c = 10,
+  m = m_NS
+)
+
+### Cluster size 
+### Avoid clusters containing only 1-2 ASVs uncless exceptionally distinct since tiny clusters may indicate over-splitting
+table(mfuzz_NS_6$cluster) # 16, 15, 16, 15, 29, 21
+table(mfuzz_NS_7$cluster) # 13, 14, 16, 16, 16, 16, 21
+table(mfuzz_NS_8$cluster) # 17, 16, 8, 13, 10, 11, 21, 16
+table(mfuzz_NS_9$cluster) # 15, 5, 9, 7, 11, 20, 16, 9, 20
+table(mfuzz_NS_10$cluster) # 16, 9, 8, 9, 5, 13, 9, 18, 13, 12
+
+### Membership strength
+### What to look out for? High median/max membership and a good proportion of ASVs with membership >= 0.7
+
+### Core ASVs per cluster
+### Shows that ASVs can be assigned reasonably well and a cluster with many weakly assigned ASVs is less convincing
+
+# Overview table
+res_NS_6 <- summarize_mfuzz(mfuzz_NS_6, 6)
+res_NS_7 <- summarize_mfuzz(mfuzz_NS_7, 7)
+res_NS_8 <- summarize_mfuzz(mfuzz_NS_8, 8)
+res_NS_9 <- summarize_mfuzz(mfuzz_NS_9, 9)
+res_NS_10 <- summarize_mfuzz(mfuzz_NS_10, 10)
+
+cluster_comparison_NS <- dplyr::bind_rows(
+  res_NS_6$overall,
+  res_NS_7$overall,
+  res_NS_8$overall,
+  res_NS_9$overall,
+  res_NS_10$overall
+)
+
+cluster_support_all_NS <- dplyr::bind_rows(
+  res_NS_6$per_cluster,
+  res_NS_7$per_cluster,
+  res_NS_8$per_cluster,
+  res_NS_9$per_cluster,
+  res_NS_10$per_cluster
+)
+
+# ====> Cluster numbers of 6, 8, 10 seem to be the best
+# ===> Deciding criterion is temporal profiles
+
+```
+```{r, results='hide', message=FALSE, warning=F, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_clusters_NS, fig.width=10, fig.height=6, results='hide'}
+### Inspect temporal profiles
+### Cluster centroids should show recognizably different patterns 
+### Avoid two clusters with almost identical patterns -> indicates too many clusters
+### Avoid combining clearly different patterns into one cluster -> indicates too few clusters
+
+mfuzz_NS_6$centers
+mfuzz_NS_8$centers
+mfuzz_NS_10$centers
+
+Mfuzz::mfuzz.plot(
+  NS_eset_std,
+  cl = mfuzz_NS_6,
+  mfrow = c(2, 3),
+  time.labels = colnames(Biobase::exprs(NS_eset_std)),
+  new.window = FALSE
+)
+
+Mfuzz::mfuzz.plot(
+  NS_eset_std,
+  cl = mfuzz_NS_8,
+  mfrow = c(2, 4),
+  time.labels = colnames(Biobase::exprs(NS_eset_std)),
+  new.window = FALSE
+)
+
+Mfuzz::mfuzz.plot(
+  NS_eset_std,
+  cl = mfuzz_NS_10,
+  mfrow = c(3, 4),
+  time.labels = colnames(Biobase::exprs(NS_eset_std)),
+  new.window = FALSE
+)
+
+## => cluster number 8 is the most balanced
+
+```
+
+# Extract cluster assignment and membership for each ASV
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Extract cluster assignment and membership for each ASV
+NS_clusters <- data.frame(
+  ASV = names(mfuzz_NS_6$cluster),
+  cluster = mfuzz_NS_6$cluster,
+  membership = apply(mfuzz_NS_6$membership, 1, max)
+)
+
+# Add whether ASV is a core member
+NS_clusters <- NS_clusters %>%
+  dplyr::mutate(
+    core = membership >= 0.7
+  )
+
+# Add taxonomy
+tax_NS <- as.data.frame(
+  as(tax_table(OBJS1rel_NS), "matrix")
+)
+tax_NS$ASV <- rownames(tax_NS)
+
+NS_clusters_tax <- NS_clusters %>%
+  dplyr::left_join(
+    tax_NS,
+    by = "ASV"
+  )
+
+NS_clusters_tax <- NS_clusters_tax[,1:11]
+
+max_abundance <- apply(otu_mat_NS_filt2, 1, max, na.rm = TRUE)
+NS_clusters_tax$max_relative_abundance <- max_abundance[NS_clusters_tax$ASV]
+
+# Convert ASV x sample matrix to long format
+NS_long <- as.data.frame(otu_mat_NS_filt2) %>%
+  tibble::rownames_to_column("ASV") %>%
+  tidyr::pivot_longer(
+    cols = -ASV,
+    names_to = "sample",
+    values_to = "relative_abundance"
+  )
+
+NS_long <- NS_long %>%
+  dplyr::left_join(
+    NS_clusters %>%
+      dplyr::select(ASV, cluster, membership, core),
+    by = "ASV"
+  )
+
+NS_cluster_abundance <- NS_long %>%
+  dplyr::group_by(sample, cluster) %>%
+  dplyr::summarise(
+    relative_abundance = sum(relative_abundance, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+NS_cluster_abundance <- NS_cluster_abundance %>%
+  dplyr::left_join(
+    metadata_df %>%
+      dplyr::select(fullID, sampling_date),
+    by = c("sample" = "fullID")
+  ) %>%
+  dplyr::arrange(sampling_date, cluster)
+
+NS_cluster_abundance$sampling_date <-
+  as.Date(NS_cluster_abundance$sampling_date)
+
+NS_cluster_abundance$origin <- "North Sea"
+
+NS_cluster_abundance <- NS_cluster_abundance %>%
+  dplyr::mutate(cluster_label = paste0("NS", cluster))
+
+# Strongly assigned ASVs by abundance and cluster
+NS_clusters_tax %>%
+  dplyr::filter(core) %>%
+  dplyr::arrange(cluster, desc(max_relative_abundance)) %>%
+  dplyr::select(cluster, ASV, membership, max_relative_abundance, Phylum, Family, Genus)
+
+```
+
+### Plotting 
+
+```{r, results='hide', message=FALSE, warning=F, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_clusters_time_NS, fig.width=15, fig.height=6, results='hide'}
+
+# Addition of second y-axis with temperature values
+NS_cluster_abundance <- NS_cluster_abundance %>%
+  mutate(sampling_date = as.Date(sampling_date))
+
+NS_temperature <- Env_parameters_all %>%
+  filter(origin == "North Sea",
+         parameters == "temperature_[°C]",
+         sampling_date >= as.Date("2024-01-15")) %>%
+  dplyr::select(sampling_date, values) %>%
+  dplyr::rename(temperature = values) %>%
+  filter(!is.na(temperature))
+
+# Primary y-axis range
+y_min <- 0
+NS_ymax <- max(NS_cluster_abundance$relative_abundance, na.rm = TRUE)
+NS_tmin <- min(NS_temperature$temperature, na.rm = TRUE)
+NS_tmax <- max(NS_temperature$temperature, na.rm = TRUE)
+
+NS_temp_to_y <- function(x) (x - NS_tmin) / (NS_tmax - NS_tmin) * NS_ymax
+NS_y_to_temp <- function(x) x / NS_ymax * (NS_tmax - NS_tmin) + NS_tmin
+
+
+#colors_NS <- c("#0F6B99FF", "#E57E7EFF", "#6B990FFF", "#FFCC65FF", "#860086FF", "#00BB00FF", "#FF5500FF", "#BFB2FFFF")
+colors_NS <- c("#260F99FF", "#6551CCFF", "#BFB2FFFF", "#0F6B99FF", "#7EC3E5FF", "#B2E5FFFF")
+
+plot_cluster_NS <-ggplot(
+  NS_cluster_abundance,
+  aes(x = sampling_date, y = relative_abundance, fill = factor(cluster_label))) +
+  geom_area() +
+  geom_line(data = NS_temperature, aes(x = sampling_date, y = temp_to_y(temperature)), inherit.aes = FALSE, color = "black", linewidth = 1) +
+  scale_fill_manual(values = colors_NS) +
+  scale_x_date(date_labels = "%m-%Y", date_breaks = "2 months") +
+  scale_y_continuous(name = "Cumulative relative abundance", limits = c(0, y_max), sec.axis = sec_axis(~ y_to_temp(.), name = "Temperature (°C)"))+
+  labs(x = "Sampling date", y = "Cumulative relative abundance", fill = "Cluster") +
+  facet_wrap(vars(origin)) +
+  guides(
+    fill = guide_legend(nrow = 1, byrow = TRUE)
+  ) +
+  theme_bw() +
+  theme(legend.position = "bottom",
+        legend.box = "horizontal",
+          legend.key.size = unit(0.8, "cm"),
+        legend.spacing.x = unit(0.25, "cm"),
+          #legend.key.height = unit(0.5, 'cm'),
+          #legend.key.width = unit(0.5, 'cm'),
+          legend.title = element_text(size = 26),
+          legend.text = element_text(size = 24),
+          strip.text = element_text(size = 30, face = "bold"),
+          axis.title.x=element_blank(), 
+          axis.text.x = element_text(size = 26),
+          axis.title.y = element_text(size = 29),
+          axis.text.y = element_text(size = 26),
+          strip.background = element_rect(colour="black", fill="white"))
+plot_cluster_NS
+
+```
+
+
+## Kelp forest
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Convert matrix to expression set (needed as input for clustering)
+kelp_eset <- ExpressionSet(
+  assayData = as.matrix(otu_mat_kelp_filt2)
+)
+
+# Standardize
+## Clustering focusses on the shape of each ASV's temporal trajectory rather than its absolute abundance
+kelp_eset_std <- Mfuzz::standardise(kelp_eset)
+
+# Estimated fuzzification parameter
+m_kelp <- Mfuzz::mestimate(kelp_eset_std)
+m_kelp
+
+# How many clusters do we need?
+## Different parameters need to compared here for different numbers of clusters
+set.seed(123)
+
+### Dmin calculates the minimum centroid distance for a range of cluster numbers to facilitate the estimation of optimised cluster numbers
+### What to look out for? Reasonably separated cluster centroids avoiding solutions producing very similar centroids
+### Clusters should represent genuinely different temporal trajectories
+### Look for elbow structure in the graph and further inspect those cluster numbers
+
+Dmin_kelp<- Mfuzz::Dmin(
+  kelp_eset_std,
+  m = m_kelp,
+  crange = 2:12,
+  repeats = 20,
+  visu = TRUE
+)
+
+### cselection repeats soft clustering for detection of empty clusters to facilitate estimation of optimised number of clusters
+### What to look out for? All/most requested clusters are consistently non-empty
+## Empty/unstable clusters suggest c is too high
+
+cselect_NS <- Mfuzz::cselection(
+  kelp_eset_std,
+  m = m_kelp,
+  crange = 2:12,
+  repeats = 20,
+  visu = TRUE
+)
+
+# Soft clustering using cluster numbers 6-10
+
+mfuzz_kelp_6 <- Mfuzz::mfuzz(
+  kelp_eset_std,
+  c = 6,
+  m = m_kelp
+)
+
+mfuzz_kelp_7 <- Mfuzz::mfuzz(
+  kelp_eset_std,
+  c = 7,
+  m = m_kelp
+)
+
+mfuzz_kelp_8 <- Mfuzz::mfuzz(
+  kelp_eset_std,
+  c = 8,
+  m = m_kelp
+)
+
+mfuzz_kelp_9 <- Mfuzz::mfuzz(
+  kelp_eset_std,
+  c = 9,
+  m = m_kelp
+)
+
+mfuzz_kelp_10 <- Mfuzz::mfuzz(
+  kelp_eset_std,
+  c = 10,
+  m = m_kelp
+)
+
+### Cluster size 
+### Avoid clusters containing only 1-2 ASVs uncless exceptionally distinct since tiny clusters may indicate over-splitting
+table(mfuzz_kelp_6$cluster) # 5, 13, 13, 13, 14, 14
+table(mfuzz_kelp_7$cluster) # 8, 7, 15, 17, 6, 14, 5
+table(mfuzz_kelp_8$cluster) # 7, 14, 12, 6, 8, 14, 5, 6
+table(mfuzz_kelp_9$cluster) # 8, 6, 17, 6, 6, 6, 6, 10, 7
+table(mfuzz_kelp_10$cluster) # 5, 6, 6, 6, 6, 6, 17, 6, 10, 4
+
+### Membership strength
+### What to look out for? High median/max membership and a good proportion of ASVs with membership >= 0.7
+
+### Core ASVs per cluster
+### Shows that ASVs can be assigned reasonably well and a cluster with many weakly assigned ASVs is less convincing
+
+# Overview table
+res_kelp_6 <- summarize_mfuzz(mfuzz_kelp_6, 6)
+res_kelp_7 <- summarize_mfuzz(mfuzz_kelp_7, 7)
+res_kelp_8 <- summarize_mfuzz(mfuzz_kelp_8, 8)
+res_kelp_9 <- summarize_mfuzz(mfuzz_kelp_9, 9)
+res_kelp_10 <- summarize_mfuzz(mfuzz_kelp_10, 10)
+
+cluster_comparison_kelp <- dplyr::bind_rows(
+  res_kelp_6$overall,
+  res_kelp_7$overall,
+  res_kelp_8$overall,
+  res_kelp_9$overall,
+  res_kelp_10$overall
+)
+
+cluster_support_all_kelp <- dplyr::bind_rows(
+  res_kelp_6$per_cluster,
+  res_kelp_7$per_cluster,
+  res_kelp_8$per_cluster,
+  res_kelp_9$per_cluster,
+  res_kelp_10$per_cluster
+)
+
+# ====> Cluster numbers of 8 and 9 seem to be the best
+# ===> Deciding criterion is temporal profiles
+
+```
+```{r, results='hide', message=FALSE, warning=F, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_clusters_kelp, fig.width=10, fig.height=6, results='hide'}
+### Inspect temporal profiles
+### Cluster centroids should show recognizably different patterns 
+### Avoid two clusters with almost identical patterns -> indicates too many clusters
+### Avoid combining clearly different patterns into one cluster -> indicates too few clusters
+
+mfuzz_kelp_8$centers
+mfuzz_kelp_9$centers
+
+Mfuzz::mfuzz.plot(
+  kelp_eset_std,
+  cl = mfuzz_kelp_8,
+  mfrow = c(2, 4),
+  time.labels = colnames(Biobase::exprs(kelp_eset_std)),
+  new.window = FALSE
+)
+
+Mfuzz::mfuzz.plot(
+  kelp_eset_std,
+  cl = mfuzz_kelp_9,
+  mfrow = c(3, 4),
+  time.labels = colnames(Biobase::exprs(kelp_eset_std)),
+  new.window = FALSE
+)
+
+## => cluster number 9 is better
+
+```
+
+# Extract cluster assignment and membership for each ASV
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Extract cluster assignment and membership for each ASV
+kelp_clusters <- data.frame(
+  ASV = names(mfuzz_kelp_7$cluster),
+  cluster = mfuzz_kelp_7$cluster,
+  membership = apply(mfuzz_kelp_7$membership, 1, max)
+)
+
+# Add whether ASV is a core member
+kelp_clusters <- kelp_clusters %>%
+  dplyr::mutate(
+    core = membership >= 0.7
+  )
+
+# Add taxonomy
+tax_kelp <- as.data.frame(
+  as(tax_table(OBJS1rel_kelp), "matrix")
+)
+tax_kelp$ASV <- rownames(tax_kelp)
+
+kelp_clusters_tax <- kelp_clusters %>%
+  dplyr::left_join(
+    tax_kelp,
+    by = "ASV"
+  )
+
+kelp_clusters_tax <- kelp_clusters_tax[,1:11]
+
+max_abundance <- apply(otu_mat_kelp_filt2, 1, max, na.rm = TRUE)
+kelp_clusters_tax$max_relative_abundance <- max_abundance[kelp_clusters_tax$ASV]
+
+# Convert ASV x sample matrix to long format
+kelp_long <- as.data.frame(otu_mat_kelp_filt2) %>%
+  tibble::rownames_to_column("ASV") %>%
+  tidyr::pivot_longer(
+    cols = -ASV,
+    names_to = "sample",
+    values_to = "relative_abundance"
+  )
+
+kelp_long <- kelp_long %>%
+  dplyr::left_join(
+    kelp_clusters %>%
+      dplyr::select(ASV, cluster, membership, core),
+    by = "ASV"
+  )
+
+kelp_cluster_abundance <- kelp_long %>%
+  dplyr::group_by(sample, cluster) %>%
+  dplyr::summarise(
+    relative_abundance = sum(relative_abundance, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+kelp_cluster_abundance <- kelp_cluster_abundance %>%
+  dplyr::left_join(
+    metadata_df %>%
+      dplyr::select(fullID, sampling_date),
+    by = c("sample" = "fullID")
+  ) %>%
+  dplyr::arrange(sampling_date, cluster)
+
+kelp_cluster_abundance$sampling_date <-
+  as.Date(kelp_cluster_abundance$sampling_date)
+
+kelp_cluster_abundance$origin <- "kelp forest"
+
+kelp_cluster_abundance <- kelp_cluster_abundance %>%
+  dplyr::mutate(cluster_label = paste0("KF", cluster))
+
+# Strongly assigned ASVs by abundance and cluster
+kelp_clusters_tax %>%
+  dplyr::filter(core) %>%
+  dplyr::arrange(cluster, desc(max_relative_abundance)) %>%
+  dplyr::select(cluster, ASV, membership, max_relative_abundance, Phylum, Family, Genus)
+
+```
+
+### Plotting 
+
+```{r, results='hide', message=FALSE, warning=F, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_clusters_time_kelp, fig.width=15, fig.height=6, results='hide'}
+
+# Addition of second y-axis with temperature values
+kelp_cluster_abundance <- kelp_cluster_abundance %>%
+  mutate(sampling_date = as.Date(sampling_date))
+
+kelp_temperature <- Env_parameters_all %>%
+  filter(origin == "Kelp Forest",
+         parameters == "temperature_[°C]",
+         sampling_date >= as.Date("2024-01-15")) %>%
+  dplyr::select(sampling_date, values) %>%
+  dplyr::rename(temperature = values) %>%
+  filter(!is.na(temperature))
+
+
+#colors_kelp <- c("#B22C2CFF", "#7EC3E5FF", "#008600FF", "#8F7EE5FF", "#99540FFF", "#FF50FFFF", "#C3E57EFF", "#FF9932FF", "#260F99FF")
+colors_kelp <- c("#990F0FFF", "#CC5151FF", "#FFB2B2FF", "#FFEE99FF", "#FFCC65FF", "#FF9932FF", "#FF5500FF")
+
+plot_cluster_kelp <- ggplot(kelp_cluster_abundance, aes(x = sampling_date, y = relative_abundance, fill = factor(cluster_label))) +
+  geom_area() +
+  geom_line(data = kelp_temperature, aes(x = sampling_date, y = temp_to_y(temperature)), inherit.aes = FALSE, color = "black", linewidth = 1) +
+  scale_fill_manual(values = colors_kelp) +
+  scale_x_date(date_labels = "%m-%Y", date_breaks = "2 months") +
+  scale_y_continuous(name = "Cumulative relative abundance", limits = c(0, y_max), sec.axis = sec_axis(~ y_to_temp(.), name = "Temperature (°C)"))+
+  labs(x = "Sampling date", fill = "Cluster") +
+  facet_wrap(vars(origin)) +
+  theme_bw() +
+  guides(fill = guide_legend(nrow = 1, byrow = TRUE)) +
+  theme(legend.position = "bottom", 
+        legend.box = "horizontal",
+        legend.key.size = unit(0.8, "cm"),
+        legend.spacing.x = unit(0.25, "cm"),
+          #legend.key.height = unit(0.5, 'cm'),
+          #legend.key.width = unit(0.5, 'cm'),
+          legend.title = element_text(size = 26),
+          legend.text = element_text(size = 24),
+          strip.text = element_text(size = 30, face = "bold"),
+          axis.title.x=element_blank(), 
+          axis.text.x = element_text(size = 26),
+          axis.title.y = element_text(size = 29),
+          axis.text.y = element_text(size = 26),
+          strip.background = element_rect(colour="black", fill="white"))
+
+plot_cluster_kelp
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_clusters_time_all, fig.width=17, fig.height=20, results='hide'}
+
+cluster_all <- ggarrange(plot_cluster_coralsea, plot_cluster_NS, plot_cluster_kelp, nrow = 3, ncol = 1, common.legend = FALSE, legend="bottom", align = "hv")
+cluster_all
+
+```
+

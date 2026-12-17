@@ -1,0 +1,380 @@
+---
+title: "AquaTS_all_BetaDiv"
+author: "Nicolai Verbücheln"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "outputs_CA", "figures_rMD"), "/")
+)
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("dplyr", "tidyr", "phyloseq", "ape", "ggplot2", "iCAMP")
+lapply(packages, require, character.only = TRUE)
+
+inwd <- here("Data Submission", "Processed sequence data")
+outwd <- here("results", "outputs_CA")
+rdswd <- here("results", "RDS files")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+Data.c <- readRDS(file.path(rdswd, "Data.c_filtered2.rds"))
+metadata <- readRDS(file.path(rdswd, "metadata2.rds"))
+
+```
+
+### Rooting the tree
+
+```{r, results='hide', message=FALSE, warning=FALSE, fig_tree, fig.width= 10, fig.height=20, dev = c('png', 'pdf')}
+
+rooted_tree <- ape::read.tree(
+  here("documents", "rooted_tree.newick")
+)
+
+phy_tree(Data.c) <- rooted_tree
+all(sort(rooted_tree$tip.label) == sort(taxa_names(Data.c)))
+
+```
+
+
+### Parameters to group by for analyses and plotting
+
+```{r, results='hide', message=FALSE, warning=F}
+
+origin.order<- c("Coral Sea", "North Sea", "Kelp Forest")
+
+colors.all <- scale_fill_manual(name = "ecosystem", values = c("North Sea" = "#3288BD", "Kelp Forest" = "#FDAE61","Coral Sea" = "#66C2A5"))
+
+date.order <- metadata$sampling_date
+
+```
+
+### Key parameters and files for analyses
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# key parameter setting
+prefix="Test"  # prefix of the output file names. usually use a project ID.
+rand.time=1000  # randomization time, 1000 is usually enough. For example test, you may set as 100 or less to save time.
+nworker=4 # nworker is thread number for parallel computing, which depends on the CPU core number of your computer.
+memory.G=50 # to set the memory size as you need (but should be less than the available space in your hard disk), so that calculation of large tree will not be limited by physical memory. unit is Gb.
+
+```
+
+### Calculation of pairwise phylogenetic distance matrix
+Works on the cluster when working in the scratch folder and after splitting the dataset up into the individual time-series.
+
+#### Separation into four time-series
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Coral sea
+Data.c_coralsea <- phyloseq::subset_samples(Data.c, origin == "Coral Sea")
+Data.c_coralsea <- phyloseq::prune_taxa(phyloseq::taxa_sums(Data.c_coralsea) > 0, Data.c_coralsea)
+keep_taxa_coralsea <- taxa_names(Data.c_coralsea)
+tree_coralsea <- ape::keep.tip(rooted_tree, keep_taxa_coralsea)
+ntaxa(Data.c_coralsea)
+length(tree_coralsea$tip.label)
+setequal(taxa_names(Data.c_coralsea), tree_coralsea$tip.label)
+
+#write.tree(tree_coralsea, file = here("results", "tree_coralsea.newick"))
+#saveRDS(Data.c_coralsea, file = here("results", "Data.c_coralsea.rds"))
+
+
+# North Sea
+Data.c_NS <- phyloseq::subset_samples(Data.c, origin == "North Sea")
+Data.c_NS <- phyloseq::prune_taxa(phyloseq::taxa_sums(Data.c_NS) > 0, Data.c_NS)
+keep_taxa_NS <- taxa_names(Data.c_NS)
+tree_NS <- ape::keep.tip(rooted_tree, keep_taxa_NS)
+ntaxa(Data.c_NS)
+length(tree_NS$tip.label)
+setequal(taxa_names(Data.c_NS), tree_NS$tip.label)
+
+#write.tree(tree_NS, file = here("results", "tree_NS.newick"))
+#saveRDS(Data.c_NS, file = here("results", "Data.c_NS.rds"))
+
+# Kelp forest
+Data.c_kelp <- phyloseq::subset_samples(Data.c, origin == "Kelp Forest")
+Data.c_kelp <- phyloseq::prune_taxa(phyloseq::taxa_sums(Data.c_kelp) > 0, Data.c_kelp)
+keep_taxa_kelp <- taxa_names(Data.c_kelp)
+tree_kelp <- ape::keep.tip(rooted_tree, keep_taxa_kelp)
+ntaxa(Data.c_kelp)
+length(tree_kelp$tip.label)
+setequal(taxa_names(Data.c_kelp), tree_kelp$tip.label)
+
+#write.tree(tree_kelp, file = here("results", "tree_kelp.newick"))
+#saveRDS(Data.c_kelp, file = here("results", "Data.c_kelp.rds"))
+
+```
+
+### iCAMP processes example code (conducted on HPC)
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Coral sea
+#pd_matrix_coralsea <- pdist.big(tree_coralsea, nworker = 1, nworker.pd = 1, memory.G = 4, time.count = TRUE,
+#  treepath.file = "rooted_tree_path_coralsea.rda", pd.spname.file = "pd_coralsea_taxon.name.csv", pd.backingfile = "pd_coralsea.bin",
+#  pd.desc.file = "pd_coralsea.desc", tree.backingfile = "rooted_tree_coralsea_info.bin", tree.desc.file = "rooted_tree_coralsea_info.desc"
+#)
+
+# Phylogenetic binning based on phylogenetic tree 
+
+# Coral sea
+#phylobin <-taxa.binphy.big(
+#  tree_coralsea,
+#  pd.desc = "pd_coralsea.desc",
+#  pd.spname = "pd_coralsea_taxon.name.csv",
+#  bin.size.limit = 24,
+#  pd.wd = getwd(),
+#  nworker = 2,
+#  d.cut.method = "maxpd"
+#)
+
+# iCAMP main function
+#ps_coralsea <- readRDS("Data.c_coralsea.rds")
+#comm <- as(otu_table(ps_coralsea), "matrix")
+#if (taxa_are_rows(ps_coralsea)) comm <- t(comm)
+
+#icamp_res <- icamp.big(comm = comm,tree = tree_coralsea,pd.wd = getwd(),rand = 1000,prefix = "coralsea_icamp",ds = 0.2,phylo.rand.scale = "within.bin",taxa.rand.scale = "across.all",phylo.metric = "bMPD",sig.index = "Confidence",bin.size.limit = 24,nworker = 2,memory.G = 32, detail.save = TRUE,qp.save = TRUE,ignore.zero = TRUE,output.wd = getwd(),treepath.file = "rooted_tree_path_coralsea.rda",pd.spname.file = "pd_coralsea_taxon.name.csv",pd.backingfile = "pd_coralsea.bin",pd.desc.file = "pd_coralsea.desc", d.cut.method = "maxpd")
+
+```
+
+
+
+###  Import of files from iCAMP analysis and preparation of data for plotting
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Import files  
+icampwd <- here("data", "Data processing", "R_analysis on Dardel", "Old iCAMP", "Output")
+
+icamp_coralsea <- readRDS(file.path(icampwd, "icamp_coralsea.rds"))
+icamp_NS <- readRDS(file.path(icampwd, "icamp_NS.rds"))
+icamp_kelp <- readRDS(file.path(icampwd, "icamp_kelp.rds"))
+
+
+# Format metadata with helper function
+prepare_meta <- function(physeq_obj) {
+  
+  # Extract sample metadata from phyloseq object
+  meta_df <- data.frame(sam_data(physeq_obj))
+  
+  # Format metadata
+  samples <- meta_df
+  samples$week <- gsub("^w", "", samples$week)
+  samples$week <- as.numeric(samples$week)
+  samples$SampleID <- rownames(samples)
+  
+  samples_df <- as.data.frame(as.matrix(samples))
+  samples_df$week <- as.numeric(samples_df$week)
+  
+  samples_df <- dplyr::mutate(samples_df, week = dplyr::if_else(year == 2025, as.integer(week) + 52, week))
+  samples <- samples_df
+  
+  # Lookup metadata
+  meta <- samples[, c("SampleID", "week")]
+  rownames(meta) <- meta$SampleID
+  
+  return(meta)
+}
+
+meta_coralsea <- prepare_meta(Data.c_coralsea)
+meta_NS <- prepare_meta(Data.c_NS)
+meta_kelp <- prepare_meta(Data.c_kelp)
+
+
+# Add metadata to iCAMP data
+prepare_icamp_long <- function(icamp_df, meta) {
+  x <- icamp_df$CbMPDiCBraya
+  
+  # Rename columns
+  colnames(x) <- c("sample1", "sample2", "HeS", "HoS", "DL", "HD", "DR")
+  
+  # Add week information from meta
+  x$week1 <- meta[x$sample1, "week"]
+  x$week2 <- meta[x$sample2, "week"]
+  
+  # Calculate lag
+  x$week_lag <- abs(x$week1 - x$week2)
+  
+  # Reshape to long format
+  process_cols <- c("HeS", "HoS", "DL", "HD", "DR")
+  df_long <- tidyr::pivot_longer(x, cols = dplyr::all_of(process_cols), names_to = "process", values_to = "importance")
+  
+  return(df_long)
+}
+
+CA_coralsea <- prepare_icamp_long(icamp_coralsea, meta_coralsea)
+CA_NS <- prepare_icamp_long(icamp_NS, meta_NS)
+CA_kelp <- prepare_icamp_long(icamp_kelp, meta_kelp)
+
+```
+
+#### Plotting
+##### Boxplots
+
+```{r, results='hide', message=FALSE, warning=F, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_CA_box, fig.width=15, fig.height=10, results='hide'}
+
+# Add origin labels and combine
+all_origins <- bind_rows(
+  CA_coralsea %>% mutate(origin = "coral sea"),
+  CA_NS %>% mutate(origin = "North Sea"),
+  CA_kelp %>% mutate(origin = "kelp forest")
+)
+
+all_origins$origin[all_origins$origin == "kelp forest"] <- "Kelp Forest"
+all_origins$origin[all_origins$origin == "coral sea"] <- "Coral Sea"
+
+
+all_origins <- all_origins %>%
+mutate(
+    process = dplyr::recode(process,
+      "HeS" = "Heterogeneous selection",
+      "HoS" = "Homogeneous selection",
+      "DL"  = "Dispersal limitation",
+      "HD"  = "Homogenizing dispersal",
+      "DR"  = "Drift (and others)"
+    )
+  )
+
+
+# Optional: set factor order
+all_origins$origin <- factor(all_origins$origin, levels = c("Coral Sea", "North Sea", "Kelp Forest"))
+all_origins$process <- factor(all_origins$process, levels = c("Homogeneous selection", "Drift (and others)", "Dispersal limitation", "Heterogeneous selection", "Homogenizing dispersal"))
+
+Plot_CA_big <- ggplot(all_origins, aes(x = origin, y = importance, fill = origin)) +
+  geom_boxplot() +
+  facet_wrap(~ process, nrow = 2,
+             labeller = as_labeller(c(
+    "Homogeneous selection" = "Homogeneous\nselection",
+    "Drift (and others)" = "Drift (and others)",
+    "Dispersal limitation" = "Dispersal limitation",
+    "Heterogeneous selection" = "Heterogeneous\nselection",
+    "Homogenizing dispersal" = "Homogenizing\ndispersal")
+)) +
+  colors.all +
+  theme_bw() +
+  labs(
+    y = "Importance in %",
+  ) +
+  theme(legend.position = "none",
+    axis.title = element_text(size = 36),
+          strip.text = element_text(size =26, face = "bold"),
+          strip.background = element_rect(colour = "black", fill = "white"),
+          axis.title.x = element_blank(),
+          axis.text.x = element_text(size = 30, angle = 45, hjust = 1),                             
+          axis.text.y = element_text(size = 30))
+Plot_CA_big
+
+```
+
+
+## Significance testing
+
+```{r, message=FALSE, warning=F}
+
+# Restructure combined dataframe with icamp results
+icamp_combined <- all_origins %>%
+  dplyr::select(sample1, sample2, process, importance) %>%
+  dplyr::mutate(
+    process = dplyr::recode(
+      as.character(process),
+      "Heterogeneous selection" = "HeS",
+      "Homogeneous selection"   = "HoS",
+      "Dispersal limitation"    = "DL",
+      "Homogenizing dispersal"  = "HD",
+      "Drift (and others)"      = "DR"
+    )
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = process,
+    values_from = importance
+  ) %>%
+  dplyr::select(sample1, sample2, HeS, HoS, DL, HD, DR)
+
+
+# Create table with comparisons of all samples between all aquaria
+sample_origin1 <- all_origins %>%
+  dplyr::distinct(sample1, origin) %>%
+  dplyr::rename(sample = sample1)
+
+sample_origin2 <- all_origins %>%
+  dplyr::distinct(sample2, origin) %>%
+  dplyr::rename(sample = sample2)
+
+sample_origin <- dplyr::bind_rows(sample_origin1, sample_origin2) %>%
+  dplyr::distinct(sample, origin)
+
+
+treat <- data.frame(
+  origin = as.character(sample_origin$origin),
+  row.names = sample_origin$sample
+)
+
+# Check before running bootstrap
+summary(
+  rowSums(
+    icamp_combined[, c("HeS", "HoS", "DL", "HD", "DR")],
+    na.rm = TRUE
+  )
+)
+
+# Run bootstrap
+set.seed(123)
+
+icamp_boot <- iCAMP::icamp.boot(
+  icamp.result = as.data.frame(icamp_combined),
+  treat = treat,
+  rand.time = 1000,
+  compare = TRUE,
+  between.group = FALSE
+)
+
+# Inspect result
+icamp_boot$summary
+icamp_boot$compare
+
+# Adjust p-values with BH
+compare <- icamp_boot$compare
+
+compare$HeS_P.adj <- p.adjust(compare$HeS_P.value, method = "BH")
+compare$HoS_P.adj <- p.adjust(compare$HoS_P.value, method = "BH")
+compare$DL_P.adj  <- p.adjust(compare$DL_P.value,  method = "BH")
+compare$HD_P.adj  <- p.adjust(compare$HD_P.value,  method = "BH")
+compare$DR_P.adj  <- p.adjust(compare$DR_P.value,  method = "BH")
+
+```

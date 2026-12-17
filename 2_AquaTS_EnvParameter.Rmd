@@ -1,0 +1,582 @@
+---
+title: "AquaTS_EnvPara"
+author: "Nicolai Verbücheln"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "output_AquaTS_EnvPara", "figures_rMD"), "/")
+)
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("readxl", "dplyr", "tidyr", "tibble", "ggplot2", "ggnewscale", "patchwork", "lubridate")
+lapply(packages, require, character.only = TRUE)
+
+# Define input and output directories
+inwd <- here("data", "Environmental parameters")
+outwd <- here("results", "output_AquaTS_EnvPara")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Define environmental parameter file
+env_file <- file.path(inwd, "Measurements", "EnvParameters_precise.xlsx")
+
+# Import Coral Sea environmental parameters
+metadata_coralsea <- read_excel(
+  env_file,
+  col_names = TRUE,
+  col_types = NULL,
+  sheet = "Korallhavet_clean"
+)
+
+cols_to_remove <- unique(c(3, 7, 8, 10))
+metadata_coralsea <- metadata_coralsea[, -cols_to_remove]
+
+# Import North Sea environmental parameters
+metadata_NS <- read_excel(
+  env_file,
+  col_names = TRUE,
+  col_types = NULL,
+  sheet = "Nordsjön_clean"
+)
+
+cols_to_remove <- unique(c(3, 7, 9))
+metadata_NS <- metadata_NS[, -cols_to_remove]
+
+# Import Kelp Forest environmental parameters
+metadata_kelp <- read_excel(
+  env_file,
+  col_names = TRUE,
+  col_types = NULL,
+  sheet = "Tångskogen_clean"
+)
+
+cols_to_remove <- unique(c(4, 8, 10))
+metadata_kelp <- metadata_kelp[, -cols_to_remove]
+
+# Define ecosystem order
+origin.order <- c("Coral Sea", "North Sea", "Kelp Forest")
+
+# Define ecosystem colours
+colors.all <- scale_color_manual(
+  name = "ecosystem",
+  values = c(
+    "North Sea" = "#3288BD",
+    "Kelp Forest" = "#FDAE61",
+    "Coral Sea" = "#66C2A5"
+  )
+)
+
+```
+
+### Coral sea
+#### Reorganize necessary metadata
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+parameter.order_coralsea <- colnames(metadata_coralsea[,-1])
+date.order_coralsea <- metadata_coralsea$date_of_sampling
+
+InputSamples_coralsea <- data.frame(metadata_coralsea)
+rownames(InputSamples_coralsea) <- InputSamples_coralsea$date_of_sampling
+colnames(InputSamples_coralsea) <- colnames(metadata_coralsea)
+
+InputSamples_coralsea_2 <- InputSamples_coralsea %>% 
+  mutate(across(all_of(parameter.order_coralsea), as.numeric)) %>%
+  pivot_longer(cols = parameter.order_coralsea, names_to= "parameters", values_to= "values")
+InputSamples_coralsea_2$sampling_date <- as.Date(InputSamples_coralsea_2$sampling_date, format = "%d.%m.%Y")
+
+```
+
+### North Sea
+#### Reorganize necessary metadata
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+parameter.order_NS <- colnames(metadata_NS[,-1])
+date.order_NS <- metadata_NS$date_of_sampling
+
+InputSamples_NS <- data.frame(metadata_NS)
+rownames(InputSamples_NS) <- InputSamples_NS$date_of_sampling
+colnames(InputSamples_NS) <- colnames(metadata_NS)
+
+InputSamples_NS_2 <- InputSamples_NS %>% 
+  mutate(across(all_of(parameter.order_NS), as.numeric)) %>%
+  pivot_longer(cols = parameter.order_NS, names_to= "parameters", values_to= "values")
+InputSamples_NS_2$sampling_date <- as.Date(InputSamples_NS_2$sampling_date, format = "%d.%m.%Y")
+
+```
+
+### Kelp forest
+#### Reorganize necessary metadata
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+parameter.order_kelp <- colnames(metadata_kelp[,-1])
+date.order_kelp <- metadata_kelp$date_of_sampling
+
+InputSamples_kelp <- data.frame(metadata_kelp)
+rownames(InputSamples_kelp) <- InputSamples_kelp$date_of_sampling
+colnames(InputSamples_kelp) <- colnames(metadata_kelp)
+
+InputSamples_kelp_2 <- InputSamples_kelp %>% 
+  mutate(across(all_of(parameter.order_kelp), as.numeric)) %>%
+  pivot_longer(cols = parameter.order_kelp, names_to= "parameters", values_to= "values")
+InputSamples_kelp_2$sampling_date <- as.Date(InputSamples_kelp_2$sampling_date, format = "%d.%m.%Y")
+
+```
+
+### Putting tanks together
+#### Reorganize necessary metadata
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+InputSamples_coralsea_2$origin <- "Coral Sea"
+InputSamples_NS_2$origin <- "North Sea"
+InputSamples_kelp_2$origin <- "Kelp Forest"
+
+# Manuscript 1
+InputSamples_big <- rbind(InputSamples_coralsea_2, InputSamples_NS_2, InputSamples_kelp_2)
+InputSamples_big$sampling_date <- as.Date(InputSamples_big$sampling_date, format = "%d.%m.%Y")
+date.order_all <- InputSamples_big$sampling_date
+date.order_all <- unique(date.order_all)
+
+#saveRDS(InputSamples_all, "Env_parameters.rds")
+
+```
+
+#### Plotting environmental parameters
+
+```{r, results='hide', message=FALSE, warning=F, fig_EnvParameters_big, fig.width= 22, fig.height=18, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+target_lines_plot <- tibble::tribble(
+  ~parameters, ~target, ~target_group,
+  "pH", 7.8, "All tanks",
+  "pH", 8.2, "All tanks",
+  "alkalinity_[dKH]", 7.0, "All tanks",
+  "alkalinity_[dKH]", 7.5, "All tanks",
+  "nitrate_[umol/L]", 16, "Tropical",
+  "nitrate_[umol/L]", 129, "Tropical",
+  "nitrate_[umol/L]", 403, "Temperate",
+  "phosphate_[umol/L]", 0.53, "Tropical",
+  "phosphate_[umol/L]", 1.26, "Tropical",
+  "phosphate_[umol/L]", 4.2, "Temperate",
+  "salinity_[psu]", 33, "All tanks",
+  "salinity_[psu]", 35, "All tanks"
+)
+
+parameter.order_all <- c(
+  "salinity_[psu]",
+  "pH",
+  "nitrate_[umol/L]",
+  "phosphate_[umol/L]",
+  "alkalinity_[dKH]",
+  "light_intensity_season_[%]"
+)
+
+plot_data <- InputSamples_big %>%
+  filter(parameters %in% parameter.order_all) %>%
+  mutate(
+    parameters = factor(as.character(parameters), levels = parameter.order_all),
+    origin = factor(origin, levels = origin.order)
+  )
+
+target_lines_plot <- target_lines_plot %>%
+  mutate(
+    parameters = factor(as.character(parameters), levels = parameter.order_all)
+  )
+
+plot_param <- ggplot(plot_data, aes(x = sampling_date, y = values, color = origin, group = origin)) +
+  geom_point(size = 3, na.rm = TRUE) +
+  geom_line(data = ~ dplyr::filter(.x, !is.na(values)),
+            linewidth = 1.5, alpha = 0.6) +
+  colors.all +
+  ggnewscale::new_scale_color() +
+  geom_hline(data = target_lines_plot,
+             aes(yintercept = target, color = target_group),
+             inherit.aes = FALSE,
+             linetype = "dashed",
+             linewidth = 1) +
+  scale_color_manual(values = c(
+    "All tanks" = "black",
+    "Tropical" = "red",
+    "Temperate" = "blue"
+  ), name = "target range",
+  guide = guide_legend(
+    override.aes = list(linewidth = 3, linetype = "dashed")
+  )) +
+  geom_vline(xintercept = as.Date("2024-01-15"),
+             linetype = "dotted",
+             linewidth = 1) +
+  labs(x = "sampling_date", y = "Units") +
+  scale_x_date(date_labels = "%m-%Y", date_breaks = "5 months") +
+  facet_wrap(~parameters, scales = "free_y", ncol = 2, axes = "all", axis.labels = "all") +
+  theme_bw() +
+  theme(legend.position = "bottom",
+        legend.title = element_text(size = 35),
+        legend.text = element_text(size = 32),
+        legend.key.size = unit(0.8, "cm"),
+        legend.spacing.x = unit(0.25, "cm"),
+        strip.text = element_text(size = 30, face = "bold"),
+        strip.background = element_rect(colour = "black", fill = "white"),
+        axis.title.x = element_blank(),
+        axis.text.x = element_text(size = 26),
+        axis.title.y = element_text(size = 30),
+        axis.text.y = element_text(size = 26))
+
+plot_param
+
+```
+
+
+### Temperature for temperate and tropical tanks respectively
+
+```{r, results='hide', message=FALSE, warning=F, fig_temp_CoralSea, fig.width= 12, fig.height=5, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+target_temp_trop <- tibble::tribble(
+  ~target_group, ~target,
+  "Tropical", 24,
+  "Tropical", 26
+)
+
+plot_temp_trop <- InputSamples_big %>% 
+  mutate(sampling_date = as.Date(sampling_date),
+         origin = factor(origin, levels = origin.order)) %>%
+  filter(origin %in% c("Coral Sea", "reef flat"),
+         parameters == "temperature_[°C]") %>%
+  ggplot(aes(x = sampling_date, y = values, color = origin, group = origin)) +
+  geom_point(size = 3, na.rm = TRUE) +
+  geom_line(data = ~ dplyr::filter(.x, !is.na(values)),
+            linewidth = 1.5, alpha = 0.6) +
+  colors.all +
+  facet_wrap(~parameters) +
+  ggnewscale::new_scale_color() +
+  geom_hline(aes(yintercept = 24, color = "Tropical"), inherit.aes = FALSE,linetype = "dashed", linewidth = 1) +
+  geom_hline(aes(yintercept = 26, color = "Tropical"),inherit.aes = FALSE, linetype = "dashed", linewidth = 1) +
+  scale_color_manual(
+    values = c("Tropical" = "red"), name = "target range",
+    guide = guide_legend(override.aes = list(linewidth = 2, linetype = "dashed"))) +
+  geom_vline(xintercept = as.Date("2024-01-15"),
+             linetype = "dotted", linewidth = 1) +
+  labs(x = "sampling_date", y = "Temperature (°C)") +
+  scale_x_date(date_labels = "%m-%Y", date_breaks = "5 months") +
+  theme_bw() +
+  theme(legend.position = "none",
+        legend.title = element_text(size = 35),
+        legend.text = element_text(size = 32),
+        legend.key.size = unit(0.8, "cm"),
+        legend.spacing.x = unit(0.25, "cm"),
+        strip.text = element_text(size = 30, face = "bold"),
+        strip.background = element_rect(colour = "black", fill = "white"),
+        axis.title.x = element_blank(),
+        axis.text.x = element_text(size = 26),
+        axis.title.y = element_text(size = 30),
+        axis.text.y = element_text(size = 26))
+
+plot_temp_trop
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_temp_temp, fig.width= 20, fig.height=12, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+plot_temp_temp <- InputSamples_big %>% 
+  mutate(sampling_date = as.Date(sampling_date),
+         origin = factor(origin, levels = origin.order)) %>%
+  filter(origin %in% c("North Sea", "Kelp Forest"), parameters == "temperature_[°C]") %>%
+  ggplot(aes(x = sampling_date, y = values, color = origin, group = origin)) +
+  geom_point(size = 3, na.rm = TRUE) +
+  geom_line(data = ~ dplyr::filter(.x, !is.na(values)), linewidth = 1.5, alpha = 0.6) +
+  geom_hline(yintercept = 8, color = "black", linetype = "dashed", linewidth = 1) +
+  geom_hline(yintercept = 10, color = "#3288BD", linetype = "dashed", linewidth = 1) +
+  geom_hline(yintercept = 12, color = "#FDAE61", linetype = "dashed", linewidth = 1) +
+  geom_hline(aes(yintercept = 8, linetype = "Temperate"), linewidth = 0, show.legend = TRUE) +
+  geom_hline(aes(yintercept = 10, linetype = "North Sea"), linewidth = 0, show.legend = TRUE) +
+  geom_hline(aes(yintercept = 12, linetype = "Kelp Forest"), linewidth = 0, show.legend = TRUE) +
+  scale_linetype_manual(name = "Target range",
+                        values = c("Temperate" = "dashed", "North Sea" = "dashed", "Kelp Forest" = "dashed"),
+                        guide = guide_legend(override.aes = list(color = c("#FDAE61", "#3288BD", "black"), linewidth = 1.5))) +
+  geom_vline(xintercept = as.Date("2024-01-15"), linetype = "dotted", linewidth = 1) +
+  labs(x = "sampling_date", y = "Units", color = "Ecosystem") +
+  scale_x_date(date_labels = "%m-%Y", date_breaks = "5 months") +
+  facet_wrap(~parameters, scales = "free", ncol = 2) +
+  colors.all +
+  theme_bw() +
+  theme(legend.position = "none",
+        legend.title = element_text(size = 35),
+        legend.text = element_text(size = 32),
+        legend.key.width = unit(2, "cm"),
+        legend.key.height = unit(0.8, "cm"),
+        legend.spacing.x = unit(0.25, "cm"),
+        strip.text = element_text(size = 30, face = "bold"),
+        strip.background = element_rect(colour = "black", fill = "white"),
+        axis.title.x = element_blank(),
+        axis.text.x = element_text(size = 26),
+        axis.title.y = element_blank(),
+        axis.text.y = element_text(size = 26))
+
+plot_temp_temp
+```
+
+### Arranging plots
+```{r, results='hide', message=FALSE, warning=F, fig_all_parameters, fig.width= 24, fig.height= 20, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+final_plot <- (plot_temp_trop | plot_temp_temp) / plot_param
+final_plot +
+  plot_layout(heights = c(1, 3))
+
+```
+
+## Statistical analysis
+### Temperature
+
+```{r, results='hide', message=FALSE, warning=F}
+
+######## ACF (autocorrelation function) needs evenly spaced measurements though, so we need to create even lags for the analysis to make sense ######## 
+
+# Isolate temperature data
+InputSamples_temp <- InputSamples_big %>%
+  filter(parameters == "temperature_[°C]") %>%
+  filter(!is.na(values)) %>%
+  dplyr::rename(
+    date = sampling_date,
+    temperature = values
+  ) %>%
+  arrange(origin, date)
+
+# Create column "week" to aggregate several samples of one week into one value and create and evenly temporally spaced dataset for ACF
+InputSamples_weekly <- InputSamples_temp %>%
+  mutate(
+    week = floor_date(date, unit = "week", week_start = 1)
+  ) %>%
+  group_by(origin, week) %>%
+  summarise(
+    temperature = mean(temperature, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+
+# Calculate ACF for each origin
+acf_data <- InputSamples_weekly %>%
+  group_by(origin) %>%
+  group_modify(~ {
+
+    a <- acf(
+      .x$temperature,
+      lag.max = 60,
+      na.action = na.pass,
+      plot = FALSE
+    )
+
+    tibble(
+      lag = as.numeric(a$lag),
+      acf = as.numeric(a$acf)
+    )
+  }) %>%
+  ungroup()
+
+# Add approximate confidence limits
+acf_limits <- InputSamples_weekly %>%
+  group_by(origin) %>%
+  summarise(
+    n = sum(!is.na(temperature)),
+    ci = 1.96 / sqrt(n),
+    .groups = "drop"
+  )
+
+acf_data <- acf_data %>%
+  left_join(acf_limits, by = "origin")
+
+## How many pairs to I have at lag 52?
+
+lag52_pairs <- InputSamples_weekly %>%
+  group_by(origin) %>%
+  arrange(week, .by_group = TRUE) %>%
+  mutate(
+    temp_lag52 = lag(temperature, 52)
+  ) %>%
+  summarise(
+    n_pairs_lag52 = sum(
+      !is.na(temperature) & !is.na(temp_lag52)
+    ),
+    .groups = "drop"
+  )
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_acf_temp, fig.width= 12, fig.height= 6, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+# Plotting
+plot_acf <- acf_data %>%
+  mutate(origin = factor(origin, levels = origin.order)) %>%
+  ggplot(aes(x = lag, y = acf)) +
+  geom_hline(yintercept = 0, linewidth = 0.5) +
+  geom_segment(aes(xend = lag, y = 0, yend = acf, colour = origin), linewidth = 1.5, alpha = 0.6) +
+  geom_hline(aes(yintercept = ci), linetype = "dashed", linewidth = 0.8) +
+  geom_hline(aes(yintercept = -ci), linetype = "dashed", linewidth = 0.8) +
+  geom_vline(xintercept = 52, linetype = "dotted", linewidth = 0.8) +
+  facet_wrap(~origin, ncol = 1) +
+  scale_x_continuous(breaks = c(0, 10, 20, 30, 40, 52, 60)) +
+  labs(x = "Lag (weeks)", y = "Autocorrelation") +
+  colors.all+
+  theme_bw() +
+  theme(
+    strip.text = element_text(size = 30, face = "bold"),
+    legend.position = "none",
+    strip.background = element_rect(colour = "black", fill = "white"),
+    axis.title.x = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.y = element_text(size = 30),
+    axis.text.y = element_text(size = 26)
+  )
+plot_acf
+
+```
+
+
+### Light intensity
+
+```{r, results='hide', message=FALSE, warning=F}
+
+######## ACF (autocorrelation function) needs evenly spaced measurements though, so we need to create even lags for the analysis to make sense ######## 
+
+# Isolate temperature data
+InputSamples_light <- InputSamples_kelp_2 %>%
+  filter(parameters == "light_intensity_season_[%]") %>%
+  filter(!is.na(values)) %>%
+  dplyr::rename(
+    date = sampling_date,
+    light_intensity = values
+  ) %>%
+  arrange(origin, date)
+
+# Create column "week" to aggregate several samples of one week into one value and create and evenly temporally spaced dataset for ACF
+InputSamples_light_weekly <- InputSamples_light %>%
+  mutate(
+    week = floor_date(date, unit = "week", week_start = 1)
+  ) %>%
+  group_by(origin, week) %>%
+  summarise(
+    light_intensity = mean(light_intensity, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+
+# Calculate ACF for each origin
+acf_data_light <- InputSamples_light_weekly %>%
+  group_by(origin) %>%
+  group_modify(~ {
+
+    a <- acf(
+      .x$light_intensity,
+      lag.max = 60,
+      na.action = na.pass,
+      plot = FALSE
+    )
+
+    tibble(
+      lag = as.numeric(a$lag),
+      acf = as.numeric(a$acf)
+    )
+  }) %>%
+  ungroup()
+
+# Add approximate confidence limits
+acf_limits_light <- InputSamples_light_weekly %>%
+  group_by(origin) %>%
+  summarise(
+    n = sum(!is.na(light_intensity)),
+    ci = 1.96 / sqrt(n),
+    .groups = "drop"
+  )
+
+acf_data_light <- acf_data_light %>%
+  left_join(acf_limits_light, by = "origin")
+
+## How many pairs to I have at lag 52?
+
+lag52_pairs_light <- InputSamples_light_weekly %>%
+  group_by(origin) %>%
+  arrange(week, .by_group = TRUE) %>%
+  mutate(
+    light_lag52 = lag(light_intensity, 52)
+  ) %>%
+  summarise(
+    n_pairs_lag52 = sum(
+      !is.na(light_intensity) & !is.na(light_lag52)
+    ),
+    .groups = "drop"
+  )
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_acf_light, fig.width= 8, fig.height= 4, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+# Plotting
+plot_acf_light <- acf_data_light %>%
+  ggplot(aes(x = lag, y = acf)) +
+  geom_hline(yintercept = 0, linewidth = 0.5) +
+  geom_segment(aes(xend = lag, y = 0, yend = acf, colour = origin), linewidth = 1.5, alpha = 0.6) +
+  geom_hline(aes(yintercept = ci), linetype = "dashed", linewidth = 0.8) +
+  geom_hline(aes(yintercept = -ci), linetype = "dashed", linewidth = 0.8) +
+  geom_vline(xintercept = 52, linetype = "dotted", linewidth = 0.8) +
+  scale_x_continuous(breaks = c(0, 10, 20, 30, 40, 52, 60)) +
+  labs(x = "Lag (weeks)", y = "Autocorrelation") +
+  colors.all+
+  facet_wrap(~origin)+
+  theme_bw() +
+  theme(
+    strip.text = element_text(size = 30, face = "bold"),
+    legend.position = "none",
+    strip.background = element_rect(colour = "black", fill = "white"),
+    axis.title.x = element_text(size = 30),
+    axis.text.x = element_text(size = 26),
+    axis.title.y = element_text(size = 30),
+    axis.text.y = element_text(size = 26)
+  )
+plot_acf_light
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_acf_all, fig.width= 10, fig.height= 15, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+final_acf <- plot_acf / plot_acf_light +
+  plot_layout(heights = c(3, 1))
+
+final_acf
+
+```

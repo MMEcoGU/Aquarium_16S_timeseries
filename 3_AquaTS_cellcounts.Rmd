@@ -1,0 +1,184 @@
+---
+title: "Cell counts AquaTS"
+author: "Nicolai Laufer"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "outputs_cellcounts", "figures_rMD"), "/")
+)
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("readxl", "dplyr", "ggplot2", "phyloseq", "car")
+lapply(packages, require, character.only = TRUE)
+
+
+# Define input and output directories
+inwd <- here("data", "Flow cytometer", "Cell abundance data", "Prokaryotic abundance data")
+outwd <- here("results", "outputs_cellcounts")
+rdswd <- here("results", "RDS files")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Import data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Import Coral Sea cell counts
+counts_coralsea <- read_excel(
+  file.path(inwd, "Cellcounts_CoralSea_v02.xlsx"),
+  col_names = TRUE,
+  col_types = NULL
+)
+
+# Import North Sea cell counts
+counts_NS <- read_excel(
+  file.path(inwd, "Cellcounts_NorthSea_v02.xlsx"),
+  col_names = TRUE,
+  col_types = NULL
+)
+
+# Import Kelp Forest cell counts
+counts_kelpforest <- read_excel(
+  file.path(inwd, "Cellcounts_KelpForest_v02.xlsx"),
+  col_names = TRUE,
+  col_types = NULL
+)
+
+# Import phyloseq object and metadata
+Data.c <- readRDS(file.path(rdswd, "Data.c_filtered2.rds"))
+metadata <- readRDS(file.path(rdswd, "metadata2.rds"))
+
+```
+
+## Data preparation
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+counts_coralsea <- counts_coralsea[, c(1:9)]
+counts_NS <- counts_NS[, c(1:9)]
+counts_kelpforest <- counts_kelpforest[, c(1:9)]
+
+counts_coralsea$sampling_date <- as.Date(counts_coralsea$sampling_date, format = "%d.%m.%Y")
+counts_NS$sampling_date <- as.Date(counts_NS$sampling_date, format = "%d.%m.%Y")
+counts_kelpforest$sampling_date <- as.Date(counts_kelpforest$sampling_date, format = "%d.%m.%Y")
+
+counts_all <- bind_rows(counts_coralsea, counts_NS, counts_kelpforest)
+
+date.order <- counts_coralsea$sampling_date
+origin.order<- c("Coral Sea", "North Sea", "Kelp Forest")
+
+tank_colors <- scale_color_manual(values =c(
+  "North Sea" = "#3288BD",
+  "Kelp Forest" = "#FDAE61",
+  "Coral Sea" = "#66C2A5"
+))
+
+count_info <- counts_all %>%
+  group_by(Origin) %>%
+  summarise(mean_cell_sum = mean(Cell_count_per_mL),
+            sd_cell_sum   = sd(Cell_count_per_mL),
+            min_cell_sum  = min(Cell_count_per_mL),
+            max_cell_sum  = max(Cell_count_per_mL))
+
+#write_xlsx(count_info, "count_info.xlsx")
+
+```
+
+
+## Plotting
+
+```{r, results='hide', message=FALSE, warning=FALSE, fig_cellcounts_big, fig.width= 18, fig.height=10, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+counts_all$striptext <- "prokaryotic abundances"
+
+common_x_limits <- as.Date(c("2024-01-01", "2025-06-30"))
+common_x_breaks <- seq(as.Date("2024-02-01"), as.Date("2025-06-01"), by = "2 months")
+
+Plot_counts_big <- counts_all %>% 
+  mutate_at(vars(Origin), factor, levels = origin.order) %>%
+  mutate_at(vars(sampling_date), as.Date, levels = date.order) %>%
+  ggplot(aes(x = sampling_date, y = Cell_count_per_mL, color = Origin))+
+  geom_point(aes(label = Origin, color = Origin), size = 2, alpha = 0.7)+
+  geom_smooth(se = TRUE, alpha = 0.15, linewidth = 1.2) +
+  #geom_smooth(method = "lm", se = TRUE, linewidth = 1.5, alpha = 0.2, na.rm = TRUE) +
+  labs(x = "sampling_date", y = "Number of cells per mL") +
+  scale_x_date(limits = common_x_limits,
+               breaks = common_x_breaks,
+               date_labels = "%m-%Y",
+               expand = c(0, 0)) +
+  scale_y_log10() +
+  theme_bw()+
+  #ggtitle("Cell counts in the four aquaria")+
+  tank_colors +
+  facet_wrap(vars(striptext))+
+  theme(legend.position = "none",
+          axis.title.y = element_text(size = 22),
+          axis.title.x=element_blank(),
+          strip.text = element_text(size = 20, face = "bold"),
+          legend.text = element_text(size = 20),
+          legend.title = element_text(size = 20),
+          axis.text.x=element_text(size=18),                             
+          axis.text.y = element_text(size = 18),
+          strip.background = element_rect(colour="black", fill="white"))
+Plot_counts_big
+
+saveRDS(Plot_counts_big, "Plot_counts_big.RDS")
+
+```
+
+
+# Testing significance between Coral Sea, North Sea and kelp forest
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+counts_all$log_counts <- log10(counts_all$Cell_count_per_mL)
+
+by(counts_all$log_counts,
+   counts_all$Origin,
+   shapiro.test)
+# no evidence against non-normal distribution
+
+leveneTest(log_counts ~ Origin, data = counts_all) 
+#unequal variances
+
+# Welch ANOVA
+oneway.test(log_counts ~ Origin,
+            data = counts_all)
+
+pairwise.t.test(
+  counts_all$log_counts,
+  counts_all$Origin,
+  p.adjust.method = "BH",
+  pool.sd = FALSE
+)
+
+```

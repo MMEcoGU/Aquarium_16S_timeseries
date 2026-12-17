@@ -1,0 +1,2242 @@
+---
+title: "AquaTS_all_AbundPrev"
+author: "Nicolai Verbücheln"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "output_AbundPrev", "figures_rMD"), "/")
+)
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("dplyr", "tidyr", "tibble", "purrr", "vegan", "phyloseq", "ape", "ggplot2", "TSA", "scales", "cowplot", "patchwork", "rstatix", "Biostrings", "xml2", "rentrez", "e1071")
+lapply(packages, require, character.only = TRUE)
+
+# Define input and output directories
+inwd <- here("Data Submission", "Processed sequence data")
+outwd <- here("results", "output_AbundPrev")
+rdswd <- here("results", "RDS files")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Import filtered phyloseq object and metadata
+Data.c <- readRDS(file.path(rdswd, "Data.c_filtered2.rds"))
+metadata <- readRDS(file.path(rdswd, "metadata2.rds"))
+otu_long_rel <- readRDS(file.path(rdswd, "otu_long_rel.rds"))
+
+# Standardize ecosystem names
+otu_long_rel$origin[otu_long_rel$origin == "coral sea"] <- "Coral Sea"
+otu_long_rel$origin[otu_long_rel$origin == "kelp forest"] <- "Kelp Forest"
+
+# Import rooted phylogenetic tree
+rooted_tree <- ape::read.tree(here("documents", "rooted_tree.newick"))
+
+```
+
+### Parameters to group by for analyses and plotting
+
+```{r, results='hide', message=FALSE, warning=F}
+
+origin.order<- c("Coral Sea", "North Sea", "Kelp Forest")
+colors.all <- scale_color_manual(values = c("North Sea" = "#3288BD", "Kelp Forest" = "#FDAE61","Coral Sea" = "#66C2A5"))
+date.order <- metadata$sampling_date
+
+```
+
+
+```{r, results='hide', message=FALSE, warning=F}
+
+### Create otu_long_clr
+
+# 1. Extract OTU table
+otu_mat <- as(otu_table(Data.c), "matrix")
+
+# Ensure samples are rows
+if (taxa_are_rows(Data.c)) {
+  otu_mat <- t(otu_mat)
+}
+
+#OBJS1rclr <- vegan::decostand(otu_mat, method = "rclr",
+#  impute = TRUE)
+OBJS1rclr <- vegan::decostand(otu_mat, method = "clr",
+  na.rm = TRUE, pseudocount = 1)
+dimnames(OBJS1rclr) <- dimnames(otu_mat)
+
+OBJS1rclr <- as.data.frame(OBJS1rclr)
+OBJS1rclr$SampleID <- rownames(OBJS1rclr)
+
+# 2. Extract metadata
+meta <- metadata
+meta$Site <- rownames(metadata)
+metadata2 <- meta %>%
+  as.data.frame() 
+names(metadata2)[names(metadata2) == "Site"] <- "SampleID"
+
+# 3. Extract taxonomic table (Family info)
+taxa_info <- tax_table(Data.c) %>%
+  as.data.frame() %>%
+  rownames_to_column(var = "Taxon") %>%
+  dplyr::select(Taxon, Phylum, Class, Order, Family, Genus, Species)
+
+# 4. Merge everything into a long table
+OBJS1rclr_long <- OBJS1rclr %>%
+  pivot_longer(cols = -SampleID, names_to = "Taxon", values_to = "Abundance") %>%
+  dplyr::left_join(metadata2, by = "SampleID") %>%
+  dplyr::left_join(taxa_info, by = "Taxon") %>%
+  #filter(Abundance > 0) %>%
+  tidyr::unite(
+    taxonomy,
+    Phylum, Class, Order, Family, Genus, Species,
+    sep = "_",
+    na.rm = FALSE,
+    remove = FALSE
+  )
+
+OBJS1rclr_long <- OBJS1rclr_long %>%
+  dplyr::rename(clr_abundance = Abundance)
+
+
+```
+
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Subset by time-series
+Coralsea <- subset_samples(Data.c, origin == "Coral Sea")
+otu_mat_coralsea <- as(otu_table(Coralsea), "matrix")
+if (!taxa_are_rows(Coralsea)) {
+  otu_mat_coralsea <- t(otu_mat_coralsea)
+}
+
+keep_taxa_coralsea <- rowSums(otu_mat_coralsea) > 0
+Coralsea <- prune_taxa(rownames(otu_mat_coralsea)[keep_taxa_coralsea], Coralsea)
+Coralsea_rel <- transform_sample_counts(Coralsea, function(x) x / sum(x))
+
+NS <- subset_samples(Data.c, origin == "North Sea")
+otu_mat_NS <- as(otu_table(NS), "matrix")
+if (!taxa_are_rows(NS)) {
+  otu_mat_NS <- t(otu_mat_NS)
+}
+keep_taxa_NS <- rowSums(otu_mat_NS) > 0
+NS <- prune_taxa(rownames(otu_mat_NS)[keep_taxa_NS], NS)
+NS_rel <- transform_sample_counts(NS, function(x) x / sum(x))
+
+
+Kelp <- subset_samples(Data.c, origin == "Kelp Forest")
+otu_mat_kelp <- as(otu_table(Kelp), "matrix")
+if (!taxa_are_rows(Kelp)) {
+  otu_mat_kelp <- t(otu_mat_kelp)
+}
+keep_taxa_kelp <- rowSums(otu_mat_kelp) > 0
+Kelp <- prune_taxa(rownames(otu_mat_kelp)[keep_taxa_kelp], Kelp)
+Kelp_rel <- transform_sample_counts(Kelp, function(x) x / sum(x))
+
+calculate_abund_prevalen.df <- function(physeq){
+  
+  abundance.prevalence.df <- as(otu_table(physeq), "matrix") %>%
+    t() %>%
+    data.frame(check.names = FALSE) %>%
+    tidyr::pivot_longer(
+      cols = everything(),
+      names_to = "asv",
+      values_to = "Abundance"
+    ) %>%
+    dplyr::group_by(asv) %>%
+    dplyr::summarize(
+      ocurrence = sum(Abundance > 0),
+      ocurrence_more1 = sum(Abundance >= 0.01),
+      max_abundance = max(Abundance),
+      mean_when_present = ifelse(
+        sum(Abundance > 0) == 0,
+        NA_real_,
+        mean(Abundance[Abundance > 0])
+      ),
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(
+      prevalence = ocurrence / nsamples(physeq),
+      presence = ifelse(ocurrence_more1 > 0, "abundant", "rare"),
+      behavior = dplyr::case_when(
+        prevalence >= 0.75 ~ "Broad",
+        prevalence <= 0.10 ~ "Narrow",
+        TRUE ~ "Intermediate"
+      )
+    )
+  
+  return(abundance.prevalence.df)
+}
+
+abunprev_coralsea <- calculate_abund_prevalen.df(Coralsea_rel)
+abunprev_NS <- calculate_abund_prevalen.df(NS_rel)
+abunprev_kelp <- calculate_abund_prevalen.df(Kelp_rel)
+
+
+# Incorporate CRT  --------------------------------------------------------
+
+library(TSA)
+#source("src/util/crt_functions.R")
+
+
+#function to make relative abundance table - load into workspace
+makeRFtable.f=function(data){
+  cSum1<-colSums(data)
+  
+  #define an empty matrix to put your RF values into
+  newdata<-matrix(0,dim(data)[1], dim(data)[2])
+  
+  #Assign the same column and row names to the new matrix.
+  colnames(newdata)<-colnames(data)
+  rownames(newdata)<-rownames(data)
+  
+  #Each cell will be divided by the column sum.
+  for (i in 1:length(data)){
+    newdata[,i] <- data[,i]/cSum1[i]
+  }
+  
+  return(newdata)
+}
+
+
+#Rare to Prevalent OTUs
+SimpleRareToPrev.f=function(otu_fp,outitle,abund_thresh = 0.01, abund_thresh_ALL=FALSE,b_thresh = 0.90, rdp_lastcol=TRUE){
+  
+  #Read in files
+  otu=otu_fp
+  
+  #If provided, remove rdp ids and save
+  if(rdp_lastcol==TRUE){
+    rdp=otu[,ncol(otu)]
+    otu=otu[,-ncol(otu)]
+  }
+  
+  
+  #remove empty rows
+  tmp=otu[rowSums(otu)>0,]
+  no.otus=nrow(tmp)
+  
+  if(rdp_lastcol==TRUE){
+    rdp2=rdp[rowSums(otu)>0]
+  }
+  
+  #Remove singletons
+  otu.nosigs=tmp[rowSums(tmp)>1,]
+  
+  if(rdp_lastcol==TRUE){
+    rdp3=rdp2[rowSums(tmp)>1]
+  }else{
+    rdp3=NULL
+  }
+  
+  
+  #how many are left after singletons?
+  no.sigs=nrow(otu.nosigs)
+  
+  
+  #Make a rel abundance table - with the full dataset
+  otu.rel=makeRFtable.f(tmp)
+  #reduce the rel. abundance table to omit singletons
+  otu.rel2=otu.rel[is.element(row.names(otu.rel), row.names(otu.nosigs)),]
+  
+  #loop for each OTU to calculate Coefficent of bimodality
+  #For efficiency, loops through singleton-omitted dataset (singletons will not have rare-to-prevalent dynamics)
+  out=NULL
+  for(j in 1:nrow(otu.nosigs)){
+    
+    x=as.numeric(otu.nosigs[j,])
+    k=kurtosis(x)
+    s=skewness(x)
+    
+    #calculate the coefficient of bimodality for each OTU
+    b=(1+(s^2))/(k+3)
+    
+    #determine whether OTU max and median relative abundance (based on full dataset, otu.rel)
+    x2=as.numeric(otu.rel[j,])
+    mx.rel.all=max(x2)
+    med.rel.all=median(x2)
+    
+    x3=as.numeric(otu.rel2[j,])
+    mx.rel.ns=max(x3)
+    med.rel.ns=median(x3)
+    
+    out=rbind(out,c(row.names(otu.nosigs)[j],b,mx.rel.all, med.rel.all, mx.rel.ns, med.rel.ns))
+  }
+  
+  #print(dim(out))
+  #print(head(out))
+  out=as.data.frame(out)
+  colnames(out)=c("OTUID","CoefficientOfBimodality","MaxRel_All", "MedianRel_All", "MaxRel_NoSingletons", "MedianRel_NoSingletons")
+  
+  if(rdp_lastcol==TRUE){
+    out=cbind(out, rdp3)
+    colnames(out)[7]="TaxonomicAssignment"
+  }
+  
+  #Filter 1: for at least one rel. abundance greater than abund_thresh (default = 0.005).  The default uses the whole dataset MaxRel (abund_thresh_ALL=TRUE), another option is the singleton-removed dataset.
+  if(abund_thresh_ALL==TRUE){
+    at="ALL"
+    out.filter=out[as.numeric(as.vector(out[,"MaxRel_All"])) >= abund_thresh,]
+    print(dim(out.filter))
+  }else{
+    at="NOSIG"
+    out.filter=out[as.numeric(as.vector(out[,"MaxRel_NoSingletons"])) >= abund_thresh,]
+    print(dim(out.filter))
+  }
+  
+  #Filter 2: for coefficient of bimodality greater than b_thresh (default = 0.90)
+  out.filter=out.filter[as.numeric(as.vector(out.filter[,"CoefficientOfBimodality"])) >= b_thresh,]
+  print(dim(out.filter))
+  
+write.table(out.filter, file.path(outwd, paste0("ResultsFile_ConditionallyRareOTUID_", outitle, abund_thresh, "_", b_thresh, "_", at, ".txt")), quote = FALSE, sep = "\t", row.names = FALSE)
+  
+  
+  print("No. conditionally rare OTUs")
+  print(nrow(out.filter))
+  
+  print("No. total OTUs")
+  print(no.otus)
+  
+  print("Proportion conditional rare / total OTUs")
+  print(nrow(out.filter)/no.otus)
+  
+  print("No singleton OTUs")
+  print(no.sigs)
+  
+  print("Proportion conditionally rare / non-singletonOTUs")
+  print(nrow(out.filter)/no.sigs)
+  return(out.filter)
+  
+} 
+
+
+incorporate_crt_results <- function(prev.df, physeq, string){
+  
+  taxa.hyp.crt <- prev.df %>% 
+    filter( ocurrence_more1 > 0, behavior %in% c('Narrow', 'Intermediate')) %>% 
+    pull(asv)
+  
+  otu_mat <- as(otu_table(physeq), "matrix")
+  
+  if (!taxa_are_rows(physeq)) {
+    otu_mat <- t(otu_mat)
+  }
+  
+  taxa.hyp.crt <- intersect(taxa.hyp.crt, rownames(otu_mat))
+  
+  table.crt <- otu_mat[taxa.hyp.crt, , drop = FALSE] %>%
+    data.frame()
+  
+  
+  crt.df <- SimpleRareToPrev.f(
+    otu_fp = table.crt,
+    outitle = string,
+    abund_thresh = 0.005,
+    abund_thresh_ALL = FALSE,
+    b_thresh = 0.90,
+    rdp_lastcol = FALSE
+  )
+  
+  prev.df <- prev.df %>% 
+    mutate( crt = ifelse(asv %in% crt.df$OTUID, TRUE, FALSE)) 
+  
+  print(prev.df %>% 
+          dplyr::select(presence,behavior,crt) %>% 
+          table())
+  
+  return(prev.df)
+}  
+
+abunprev.crt_coralsea <- incorporate_crt_results(abunprev_coralsea, Coralsea, string = 'Coralsea') %>% 
+  mutate( behavior = ifelse(crt, 'CRT', behavior), 
+          presence = factor(presence),
+          behavior = factor(behavior,
+                            levels = c('CRT', 'Narrow', 'Intermediate', 'Broad')))
+
+abunprev.crt_NS <- incorporate_crt_results(abunprev_NS, NS, string = 'NS') %>% 
+  mutate( behavior = ifelse(crt, 'CRT', behavior), 
+          presence = factor(presence),
+          behavior = factor(behavior,
+                            levels = c('CRT', 'Narrow', 'Intermediate', 'Broad')))
+
+abunprev.crt_kelp<- incorporate_crt_results(abunprev_kelp, Kelp, string = 'kelp') %>% 
+  mutate( behavior = ifelse(crt, 'CRT', behavior), 
+          presence = factor(presence),
+          behavior = factor(behavior,
+                            levels = c('CRT', 'Narrow', 'Intermediate', 'Broad')))
+
+
+```
+
+
+### Additional parameters to categorize ASVs by temporal occupancy (bloom duration and magnitude)
+
+```{r, results='hide', message=FALSE, warning=F}
+
+calculate_temporal_metrics <- function(physeq, threshold1 = 0.01) {
+
+  # Get OTU table with ASVs as rows and samples as columns
+  otu <- as(otu_table(physeq), "matrix")
+  if (!taxa_are_rows(physeq)) otu <- t(otu)
+
+  # Get and order sampling dates
+  dates <- sample_data(physeq)$sampling_date
+  if (!inherits(dates, "Date")) dates <- as.Date(as.character(dates), format = "%d.%m.%Y")
+
+  order_dates <- order(dates)
+  dates <- dates[order_dates]
+  otu <- otu[, order_dates, drop = FALSE]
+
+  # Calculate how much time each sample represents
+  # Mid-point between sampling dates as boundary of each observation's representative time window, important for CRTs I guess
+  day_gaps <- as.numeric(diff(dates))
+  weights <- c(day_gaps[1] / 2,
+               (day_gaps[-length(day_gaps)] + day_gaps[-1]) / 2,
+               day_gaps[length(day_gaps)] / 2) 
+
+  # Function to calculate number and duration of above-threshold events
+  get_runs <- function(abundance, threshold) {
+
+    # Identify sampling dates where relative abundance is at or above the threshold as well as identify consecutive runs of observations above/below this threshold
+    above <- abundance >= threshold
+    runs <- rle(above)
+
+    # Determine start and end positions of each consecutive run
+    run_end <- cumsum(runs$lengths)
+    run_start <- run_end - runs$lengths + 1
+
+    # Select only runs where the ASV was above the threshold
+    above_runs <- which(runs$values)
+
+    # If the ASV never exceeds the threshold, return zero events and durations
+    if (length(above_runs) == 0) {
+      return(c(n_events = 0,
+               mean_event_weeks = 0,
+               max_event_weeks = 0))
+    }
+
+    # Calculate duration of each above-threshold event:
+    # sum the time represented by consecutive samples and convert days to weeks
+    event_duration <- sapply(above_runs, function(j) {
+      sum(weights[run_start[j]:run_end[j]]) / 7
+    })
+    
+    c(n_events = length(event_duration),
+      mean_event_weeks = mean(event_duration),
+      max_event_weeks = max(event_duration))
+  }
+
+  # Calculate metrics for each ASV
+  results <- lapply(seq_len(nrow(otu)), function(i) {
+
+    # Extract the abundance trajectory of the current ASV
+    abundance <- otu[i, ]
+
+    # Identify separate above-threshold events at 1%
+    events_1 <- get_runs(abundance, threshold1)
+
+    data.frame(
+      asv = rownames(otu)[i],
+
+      # Number of sampled time points at or above each abundance threshold
+      n_above_1 = sum(abundance >= threshold1),
+
+      # Proportion of sampled time points at or above each threshold
+      # (does not account for unequal sampling intervals)
+      prop_samples_above_1 = mean(abundance >= threshold1),
+
+      # Estimated total number of weeks spent at or above each threshold
+      # using time weights to account for weekly/biweekly sampling
+      weeks_above_1 = sum(weights[abundance >= threshold1]) / 7,
+
+      # Proportion of the total study period estimated to be spent
+      # at or above each threshold
+      prop_time_above_1 = sum(weights[abundance >= threshold1]) / sum(weights),
+
+      # Number and duration of separate events at or above 1%
+      n_events_above_1 = events_1["n_events"],
+      mean_event_weeks_above_1 = events_1["mean_event_weeks"],
+      max_event_weeks_above_1 = events_1["max_event_weeks"],
+
+      # Overall abundance characteristics across the complete time series
+      mean_abundance = mean(abundance),
+      median_abundance = median(abundance),
+      peak_abundance = max(abundance)
+    )
+  })
+
+  dplyr::bind_rows(results)
+}
+
+# New dataframe contains
+# n_above_1:	                Number of sampling dates at which the ASV was ≥1% relative abundance in samples
+# prop_samples_above_1:	      Proportion of sampled time points at which the ASV was ≥1%	
+# weeks_above_1:	            Estimated cumulative time spent at ≥1%, accounting for unequal sampling intervals in weeks
+# prop_time_above_1:	        Estimated proportion of the total time series spent at ≥1%	
+# n_events_above_1:	          Number of separate continuous periods at ≥1% in events
+# mean_event_weeks_above_1:	  Mean estimated duration of periods at ≥1%	in weeks
+# max_event_weeks_above_1:	  Estimated duration of the longest period at ≥1%	in weeks
+# mean_abundance:	            Mean relative abundance across all sampling dates, including zeros	
+# median_abundance:	          Median relative abundance across all sampling dates, including zeros	
+# peak_abundance:	            Maximum relative abundance reached during the time series	
+
+temporal_coralsea <- calculate_temporal_metrics(Coralsea_rel)
+temporal_NS <- calculate_temporal_metrics(NS_rel)
+temporal_kelp <- calculate_temporal_metrics(Kelp_rel)
+
+abunprev.crt_coralsea <- abunprev.crt_coralsea %>%
+  left_join(temporal_coralsea, by = "asv")
+
+abunprev.crt_NS <- abunprev.crt_NS %>%
+  left_join(temporal_NS, by = "asv")
+
+abunprev.crt_kelp <- abunprev.crt_kelp %>%
+  left_join(temporal_kelp, by = "asv")
+
+```
+
+```{r, results='hide', message=FALSE, warning=F}
+
+all_temporal <- bind_rows(
+  abunprev.crt_coralsea %>% mutate(ecosystem = "Coral Sea"),
+  abunprev.crt_NS %>% mutate(ecosystem = "North Sea"),
+  abunprev.crt_kelp %>% mutate(ecosystem = "Kelp Forest")
+)
+
+all_temporal <- all_temporal %>%
+  mutate(temporal_category = case_when(
+    max_abundance < 0.01 ~ "Rare",
+    crt ~ "CRT",
+    prop_time_above_1 >= 0.75 ~ "Consistently abundant",
+    n_events_above_1 >= 3 ~ "Recurrently abundant",
+    prop_time_above_1 >= 0.25 ~ "Sustained abundance",
+    TRUE ~ "Transiently abundant"
+  ))
+
+all_temporal$temporal_category <- factor(all_temporal$temporal_category,
+  levels = c("CRT", "Transiently abundant", "Recurrently abundant",
+             "Sustained abundance", "Consistently abundant", "Rare"))
+
+occupancy.order<- c("CRT", "Transiently abundant", "Recurrently abundant",
+             "Sustained abundance", "Consistently abundant", "Rare")
+
+colors_occupancy <- c("CRT" = "#B22C2CFF", "Transiently abundant" = "#FF9932FF",
+                      "Recurrently abundant" = "#BB00BBFF", "Sustained abundance" = "#422CB2FF",
+                      "Consistently abundant" = "#85B22CFF", "Rare" = "#99540FFF")
+
+```
+
+### Plots to argue for thresholds
+#### Temporal occupancy distribution in each ecosystem
+
+```{r, results='hide', message=FALSE, warning=F, fig_temp_occup_distribution_all, fig.width= 8, fig.height=4, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+all_temporal %>%
+  filter(max_abundance >= 0.01) %>%
+  ggplot(aes(prop_time_above_1)) +
+  geom_histogram(binwidth = 0.05, boundary = 0) +
+  geom_vline(xintercept = c(0.25, 0.75), linetype = "dashed") +
+  facet_wrap(~ecosystem) +
+  labs(x = "Temporal occupancy for relative abundance above 1%", y = "Number of ASVs") +
+  theme_bw() +
+  theme(axis.title = element_text(size = 15),
+        strip.text = element_text(size =15),
+        axis.text.x = element_text(size = 13, angle = 0, hjust=0.5),                             
+        axis.text.y = element_text(size = 13),
+        strip.background = element_rect(colour="black", fill="white"))
+
+```
+#### Recurrent ASVs
+
+```{r, results='hide', message=FALSE, warning=F, fig_recurrence_all, fig.width= 8, fig.height=4, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+ggplot(all_temporal %>% filter(max_abundance >= 0.01), aes(n_events_above_1)) +
+  geom_bar() +
+  geom_vline(xintercept = 2.5, linetype = "dashed") +
+  facet_wrap(~ecosystem) +
+  scale_x_continuous(breaks = 1:10) +
+  labs(x = "Number of abundance events ≥1%", y = "Number of ASVs") +
+  theme_bw() +
+  theme(axis.title = element_text(size = 15),
+        strip.text = element_text(size =15),
+        axis.text.x = element_text(size = 13, angle = 0, hjust=0.5),                             
+        axis.text.y = element_text(size = 13),
+        strip.background = element_rect(colour="black", fill="white"))
+
+```
+
+#### Recurrence vs temporal occupancy
+
+```{r, results='hide', message=FALSE, warning=F, fig_temp_occup_recurrence_all, fig.width= 12, fig.height=8, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+ggplot(all_temporal, aes(prop_time_above_1, n_events_above_1, color = temporal_category)) +
+  geom_point(size = 2.5) +
+  geom_vline(xintercept = c(0.25, 0.75), linetype = "dashed") +
+  geom_hline(yintercept = 2.5, linetype = "dashed") +
+  labs(x = "Temporal occupancy for relative abundance above 1%", y = "Number of abundance events ≥1%",
+       color = "Temporal behavior") +
+  scale_color_manual(values = colors_occupancy) +
+  facet_wrap(~ecosystem) +
+  theme_bw() +
+  theme(legend.position = "bottom",
+        legend.box = "vertical",
+        legend.title = element_text(size =15),
+        legend.text = element_text(size = 13),axis.title = element_text(size = 15),
+        strip.text = element_text(size =15),
+        axis.text.x = element_text(size = 13, angle = 0, hjust=0.5),                             
+        axis.text.y = element_text(size = 13),
+        strip.background = element_rect(colour="black", fill="white"))
+
+```
+
+### Assessment of important parameters
+#### Number of ASVs per category and their overall proportion
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# All categories
+category_counts <- all_temporal %>%
+  dplyr::count(ecosystem, temporal_category, name = "n_ASVs") %>%
+  group_by(ecosystem) %>%
+  mutate(total_ASVs = sum(n_ASVs), proportion = n_ASVs / total_ASVs,
+         display = paste0(n_ASVs, " (", round(proportion * 100, 2), "%)")) %>%
+  ungroup()
+
+category_table <- category_counts %>%
+  dplyr::select(temporal_category, ecosystem, display) %>%
+  pivot_wider(names_from = ecosystem, values_from = display)
+category_table
+
+occupancy.order <- c("CRT", "Transiently abundant", "Recurrently abundant",
+                     "Sustained abundance", "Consistently abundant", "Rare")
+
+category_table <- category_table %>%
+  mutate(temporal_category = factor(temporal_category, levels = occupancy.order)) %>%
+  arrange(temporal_category)
+
+# Number and proportion of broad-rare taxa in each ecosystem
+all_temporal %>%
+  filter(temporal_category == "Rare") %>%
+  group_by(ecosystem) %>%
+  summarise(n_rare = n(), n_broad_rare = sum(behavior == "Broad"),
+            prop_broad_rare = n_broad_rare / n_rare)
+
+```
+
+#### Cumulative contribution to community relative abundance
+
+```{r, results='hide', message=FALSE, warning=F}
+
+### Cumulative contribution to community abundance by temporal category
+### Separately for each ecosystem due to vector limit problems
+
+sum_category_abundance <- function(physeq, ecosystem_name, category_df) {
+  
+  otu <- as(otu_table(physeq), "matrix")
+  if (!taxa_are_rows(physeq)) otu <- t(otu)
+  
+  categories <- category_df %>%
+    filter(ecosystem == ecosystem_name) %>%
+    dplyr::select(asv, temporal_category)
+  
+  otu <- otu[rownames(otu) %in% categories$asv, , drop = FALSE]
+  categories <- categories[match(rownames(otu), categories$asv), ]
+  
+  category_abundance <- rowsum(otu, group = categories$temporal_category)
+  
+  as.data.frame(t(category_abundance)) %>%
+    tibble::rownames_to_column("SampleID") %>%
+    tidyr::pivot_longer(
+      -SampleID,
+      names_to = "temporal_category",
+      values_to = "relative_abundance"
+    ) %>%
+    mutate(ecosystem = ecosystem_name)
+}
+
+
+category_abundance_cs <- sum_category_abundance(Coralsea_rel, "Coral Sea", all_temporal)
+category_abundance_NS <- sum_category_abundance(NS_rel, "North Sea", all_temporal)
+category_abundance_kelp <- sum_category_abundance(Kelp_rel, "Kelp Forest", all_temporal)
+
+category_abundance_all <- bind_rows(
+  category_abundance_cs,
+  category_abundance_NS,
+  category_abundance_kelp
+)
+
+
+# Check that all temporal categories together sum to 100% in every sample
+category_abundance_all %>%
+  group_by(ecosystem, SampleID) %>%
+  summarise(total = sum(relative_abundance), .groups = "drop") %>%
+  summary()
+
+
+# Mean contribution of each temporal category across the time series
+category_contribution <- category_abundance_all %>%
+  group_by(ecosystem, temporal_category) %>%
+  summarise(
+    mean_contribution = mean(relative_abundance, na.rm = TRUE),
+    sd_contribution = sd(relative_abundance, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+
+# Add number of ASVs in each temporal category
+category_contribution_plot <- category_contribution %>%
+  left_join(
+    category_counts %>%
+      dplyr::select(ecosystem, temporal_category, n_ASVs),
+    by = c("ecosystem", "temporal_category")
+  ) %>%
+  filter(temporal_category != "Rare") %>%
+  mutate(
+    ecosystem = factor(ecosystem, levels = origin.order),
+    temporal_category = factor(
+      temporal_category,
+      levels = c(
+        "CRT",
+        "Transiently abundant",
+        "Recurrently abundant",
+        "Sustained abundance",
+        "Consistently abundant"
+      )
+    )
+  )
+
+rare_abundance <- all_temporal %>%
+  dplyr::filter(temporal_category == "Rare") %>%
+  dplyr::group_by(ecosystem) %>%
+  dplyr::summarise(
+    summed_mean_abundance = sum(mean_abundance),
+    .groups = "drop"
+  )
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_cumulative_contribution_all, fig.width= 20, fig.height=5, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+colors_ecosystem <- c("North Sea" = "#3288BD", "Kelp Forest" = "#FDAE61","Coral Sea" = "#66C2A5")
+
+Plot_category_contribution <- category_contribution_plot %>%
+  ggplot(aes(x = ecosystem, y = mean_contribution, fill = ecosystem)) +
+  geom_col(width = 0.65) +
+  geom_errorbar(aes(ymin = pmax(0, mean_contribution - sd_contribution), ymax = mean_contribution + sd_contribution), width = 0.20, linewidth = 0.8) +
+  geom_text(aes(y = mean_contribution + sd_contribution, label = paste0("n = ", n_ASVs)), vjust = -0.6, size = 8) +
+  scale_fill_manual(values = colors_ecosystem) +
+  scale_y_continuous(labels = scales::percent,expand = expansion(mult = c(0.03, 0.15)))+
+  facet_wrap(~temporal_category, nrow = 1#, scales = "free_y"
+        ) +
+  labs(x = NULL, y = "Mean contribution to community abundance") +
+  theme_bw() +
+  theme(legend.position = "none",
+    strip.text = element_text(size = 15),
+    axis.title = element_text(size = 18),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.text.y = element_text(size = 15),
+    legend.title = element_text(size = 15),
+    legend.text  = element_text(size = 15),
+    strip.background = element_rect(colour = "black", fill = "white")
+  )
+
+Plot_category_contribution
+
+```
+
+#### Average peak relative abundance (bloom magnitude)
+
+```{r, results='hide', message=FALSE, warning=F, fig_avg_peak_abundance, fig.width= 20, fig.height=5, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+# All categories besides rare
+Plot_peak_abundant <- all_temporal %>%
+  filter(temporal_category != "Rare") %>%
+  mutate_at(vars(ecosystem), factor, levels = origin.order) %>%
+  mutate_at(vars(temporal_category), factor, levels = occupancy.order) %>%
+  ggplot(aes(ecosystem, peak_abundance, fill = ecosystem)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.5) +
+  geom_jitter(aes(color = ecosystem), width = 0.12, size = 1.5, alpha = 0.6) +
+  scale_fill_manual(values = colors_ecosystem) +
+  scale_color_manual(values = colors_ecosystem) +
+  scale_y_continuous(labels = scales::percent) +
+  facet_wrap(~temporal_category, nrow = 1) +
+  labs(x = NULL, y = "Peak relative abundance") +
+  theme_bw() +
+  theme(legend.position = "none",
+        strip.text = element_text(size = 15),
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank(),
+        axis.text.y = element_text(size = 15),
+        axis.title.y = element_text(size = 18),
+        legend.title = element_text(size = 15),
+        legend.text  = element_text(size = 15),
+        strip.background = element_rect(colour = "black", fill = "white"))
+
+Plot_peak_abundant
+
+```
+
+#### Average temporal occupancy
+
+```{r, results='hide', message=FALSE, warning=F, fig_avg_temp_occupancy, fig.width= 20, fig.height=5, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+Plot_occupancy <- all_temporal %>%
+  filter(temporal_category != "Rare") %>%
+  mutate_at(vars(ecosystem), factor, levels = origin.order) %>%
+  mutate_at(vars(temporal_category), factor, levels = occupancy.order) %>%
+  ggplot(aes(ecosystem, prop_time_above_1, fill = ecosystem)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.5) +
+  geom_jitter(aes(color = ecosystem), width = 0.12, size = 1.5, alpha = 0.6) +
+  geom_hline(yintercept = c(0.25, 0.75), linetype = "dashed", linewidth = 0.4) +
+  scale_fill_manual(values = colors_ecosystem) +
+  scale_color_manual(values = colors_ecosystem) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  #scale_y_continuous(labels = scales::percent) +
+  facet_wrap(~temporal_category, nrow = 1) +
+  labs(x = NULL, y = "Temporal occupancy above 1%") +
+  theme_bw() +
+  theme(legend.position = "none",
+        strip.text = element_text(size = 15),
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank(),
+        axis.text.y = element_text(size = 15),
+        axis.title.y = element_text(size = 18),
+        legend.title = element_text(size = 15),
+        legend.text  = element_text(size = 15),
+        strip.background = element_rect(colour = "black", fill = "white"))
+Plot_occupancy
+
+```
+
+#### Average event duration and average max event duration
+
+```{r, results='hide', message=FALSE, warning=F, fig_avg_event_duration, fig.width= 20, fig.height=5, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+Plot_duration <- all_temporal %>%
+  filter(temporal_category != "Rare") %>%
+  mutate_at(vars(ecosystem), factor, levels = origin.order) %>%
+  mutate_at(vars(temporal_category), factor, levels = occupancy.order) %>%
+  ggplot(aes(ecosystem, max_event_weeks_above_1, fill = ecosystem)) +
+    geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.5) +
+    geom_jitter(aes(color = ecosystem), width = 0.12, size = 1.5, alpha = 0.6) +
+    scale_fill_manual(values = colors_ecosystem) +
+    scale_color_manual(values = colors_ecosystem) +
+    scale_y_continuous(limits = c(0, 80),breaks = seq(0, 80, 20))+
+    facet_wrap(~temporal_category, nrow = 1) +
+    labs(x = NULL, y = "Maximum event duration (weeks)") +
+    theme_bw() +
+    theme(legend.position = "bottom",
+          axis.text.y = element_text(size = 15),
+          axis.title.y = element_text(size = 18),
+          axis.text.x = element_text(size = 15, angle = 45, hjust = 1),
+          strip.text = element_text(size = 15),
+          legend.title = element_text(size = 15),
+          legend.text  = element_text(size = 15),
+          strip.background = element_rect(colour = "black", fill = "white"))
+Plot_duration
+
+```
+
+## Contribution of different abundance patterns to community turnover
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Remove reef flat
+Data.c_big <- subset_samples(Data.c, origin %in% c("Coral Sea", "North Sea", "Kelp Forest"))
+
+# Extract abundance matrix
+otu <- as(otu_table(Data.c_big), "matrix")
+if (taxa_are_rows(Data.c_big)) {
+  otu <- t(otu)
+}
+
+# Remove ASVs absent from all remaining samples
+otu <- otu[, colSums(otu) > 0, drop = FALSE]
+
+# rCLR transformation of communities
+otu_rclr <- vegan::decostand(
+  otu,
+  method = "rclr",
+  impute = TRUE
+)
+
+dimnames(otu_rclr) <- dimnames(otu)
+
+meta <- as(sample_data(Data.c_big), "data.frame") %>%
+  tibble::rownames_to_column("sample") %>%
+  mutate(
+    sampling_date = lubridate::dmy(sampling_date),
+    ecosystem = dplyr::recode(
+      origin,
+      "coral sea" = "Coral Sea"
+    )
+  )
+
+temporal_big <- all_temporal %>%
+  filter(ecosystem %in% c("Coral Sea", "North Sea", "Kelp Forest"))
+
+# Calculate contributions
+turnover_contribution <- map_dfr(
+  c("Coral Sea", "North Sea", "Kelp Forest"),
+  function(eco) {
+
+    # Samples in chronological order
+    m <- meta %>%
+      filter(ecosystem == eco) %>%
+      filter(sample %in% rownames(otu_rclr)) %>%
+      arrange(sampling_date)
+
+    # ASV -> temporal category assignments for this ecosystem
+    categories <- temporal_big %>%
+      filter(ecosystem == eco) %>%
+      dplyr::select(asv, temporal_category) %>%
+      filter(asv %in% colnames(otu_rclr))
+
+    x <- otu_rclr[
+      m$sample,
+      categories$asv,
+      drop = FALSE
+    ]
+
+    # squared change of every ASV between consecutive samples
+    delta_sq <- (x[-1, , drop = FALSE] -
+                 x[-nrow(x), , drop = FALSE])^2
+
+    # Convert to long format
+    delta_long <- as.data.frame(delta_sq) %>%
+      mutate(
+        date_from = m$sampling_date[-nrow(m)],
+        date_to   = m$sampling_date[-1]
+      ) %>%
+      tidyr::pivot_longer(
+        cols = all_of(categories$asv),
+        names_to = "asv",
+        values_to = "sq_change"
+      ) %>%
+      left_join(categories, by = "asv")
+
+    # Contribution of each category
+    delta_long %>%
+      group_by(date_from, date_to, temporal_category) %>%
+      summarise(
+  category_change = sum(sq_change),
+  mean_ASV_change = mean(sq_change),
+  n_ASVs = n_distinct(asv),
+  .groups = "drop"
+) %>%
+      group_by(date_from, date_to) %>%
+      mutate(
+        total_change = sum(category_change),
+        contribution = 100 * category_change / total_change
+      ) %>%
+      ungroup() %>%
+      mutate(ecosystem = eco)
+  }
+)
+
+# Summarize
+turnover_summary <- turnover_contribution %>%
+  group_by(ecosystem, temporal_category) %>%
+  summarise(
+    mean_contribution = mean(contribution, na.rm = TRUE),
+    median_contribution = median(contribution, na.rm = TRUE),
+    sd_contribution = sd(contribution, na.rm = TRUE),
+    mean_ASV_change = mean(mean_ASV_change, na.rm = TRUE), # mean squared rCLR change per ASV
+    n_ASVs = dplyr::first(n_ASVs),
+    .groups = "drop"
+  )
+
+turnover_summary
+
+
+# => Collectively, 60-78% of the total compositional change measured between two consecutive communities was associated with changes in ASVs classified as rare
+# Relative contribution to temporal community turnover
+
+# Sanity check
+turnover_contribution %>%
+  dplyr::group_by(ecosystem, date_from, date_to) %>%
+  dplyr::summarise(
+    total = sum(contribution),
+    .groups = "drop"
+  ) %>%
+  dplyr::summarise(
+    min_total = min(total),
+    max_total = max(total)
+  )
+
+category_check <- purrr::map_dfr(
+  c("Coral Sea", "North Sea", "Kelp Forest"),
+  function(eco) {
+
+    samples_eco <- meta %>%
+      dplyr::filter(ecosystem == eco) %>%
+      dplyr::pull(sample)
+
+    # ASVs present in at least one sample from this ecosystem
+    asvs_present <- colnames(otu)[
+      colSums(otu[samples_eco, , drop = FALSE]) > 0
+    ]
+
+    assigned <- temporal_big %>%
+      dplyr::filter(ecosystem == eco) %>%
+      dplyr::pull(asv) %>%
+      unique()
+
+    tibble::tibble(
+      ecosystem = eco,
+      n_present = length(asvs_present),
+      n_assigned = sum(asvs_present %in% assigned),
+      n_unassigned = sum(!asvs_present %in% assigned),
+      n_assignments_not_present = sum(!assigned %in% asvs_present)
+    )
+  }
+)
+
+category_check
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_contr_turnover, fig.width=20, fig.height=5, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+Plot_turnover_box <- turnover_contribution %>%
+  filter(temporal_category != "Rare") %>%
+  mutate_at(vars(ecosystem), factor, levels = origin.order) %>%
+  mutate_at(vars(temporal_category), factor, levels = occupancy.order) %>%
+  ggplot(aes(ecosystem, contribution, fill = ecosystem)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.5) +
+  geom_jitter(aes(color = ecosystem), width = 0.12, size = 1.5, alpha = 0.6) +
+  scale_fill_manual(values = colors_ecosystem) +
+  scale_color_manual(values = colors_ecosystem) +
+  scale_y_continuous(
+  labels = function(x) paste0(x, "%")
+)+
+  facet_wrap(~temporal_category, nrow = 1) +
+  labs(x = NULL, y = "Contribution to\ncommunity turnover") +
+  theme_bw() +
+  theme(legend.position = "bottom",
+        axis.text.y = element_text(size = 15), axis.title.y = element_text(size = 18),
+        axis.text.x = element_text(size = 15, angle = 45, hjust = 1),
+        strip.text = element_text(size = 15), legend.title = element_text(size = 15),
+        legend.text = element_text(size = 15),
+        strip.background = element_rect(colour = "black", fill = "white"))
+
+Plot_turnover_box
+
+```
+
+
+#### Community composition based on proportion of ASVs
+##### Abundant taxa
+
+```{r, results='hide', message=FALSE, warning=F}
+
+taxonomy_family <- otu_long_rel %>%
+  distinct(Taxon, origin, Class, Family) %>%
+  dplyr::rename(asv = Taxon, ecosystem = origin) %>%
+  inner_join(all_temporal %>% dplyr::select(asv, ecosystem, temporal_category),
+             by = c("asv", "ecosystem"))
+
+taxonomy_family_abundant <- taxonomy_family %>%
+  filter(temporal_category != "Rare")
+
+# Identify families that make up at least 1% of ASVs globally
+# across the five non-Rare categories
+major_families_abundant <- taxonomy_family_abundant %>%
+  dplyr::count(Family, name = "n") %>%
+  mutate(prop = n / sum(n)) %>%
+  filter(prop >= 0.01) %>%
+  pull(Family)
+
+major_families_abundant
+
+taxonomy_family_abundant <- taxonomy_family_abundant %>%
+  mutate(Family_plot = ifelse(Family %in% major_families_abundant,
+                              Family, "Others"))
+
+taxonomy_family_summary_abundant <- taxonomy_family_abundant %>%
+  mutate(Class_plot = ifelse(Family_plot == "Unassigned", "Unassigned", Class)) %>%
+  dplyr::count(ecosystem, temporal_category, Class_plot, Family_plot, name = "n") %>%
+  group_by(ecosystem, temporal_category) %>%
+  mutate(proportion = n / sum(n)) %>%
+  ungroup()
+
+taxonomy_family_bubble <- taxonomy_family_summary_abundant %>%
+  filter(Family_plot != "Others")
+
+```
+
+```{r, results='hide', message=FALSE, warning=F}
+
+family_order <- taxonomy_family_bubble %>%
+  distinct(Class_plot, Family_plot) %>%
+  arrange(Class_plot, Family_plot) %>%
+  pull(Family_plot) %>%
+  unique()
+
+taxonomy_family_bubble <- taxonomy_family_bubble %>%
+  mutate(
+    Family_plot = factor(Family_plot, levels = rev(family_order)),
+    ecosystem = factor(ecosystem, levels = origin.order),
+    temporal_category = factor(temporal_category, levels = occupancy.order)
+  )
+
+colors_bubble <- c("#0F6B99FF", "#E57E7EFF", "#BFB2FFFF", "#6B990FFF", "#FFCC65FF", "#FF86FFFF", "orange")
+
+classes_abundant <- sort(unique(taxonomy_family_bubble$Class_plot))
+
+class_colors <- setNames(
+  colors_bubble[seq_along(classes_abundant)],
+  classes_abundant
+)
+
+class_colors["Unassigned"] <- "#005000FF"
+
+bubble_size_scale <- scale_size_continuous(
+  range = c(1, 18),
+  limits = c(0, 1),
+  breaks = c(0.025, 0.05, 0.10, 0.20, 0.30, 0.50, 0.75, 1),
+  labels = scales::percent,
+  name = "Proportion of ASVs"
+)
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_comm_comp_abundant, fig.width= 24, fig.height=10, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+Plot_taxonomy_bubble <- taxonomy_family_bubble %>%
+  ggplot(aes(x = ecosystem, y = Family_plot)) +
+  geom_point(aes(size = proportion, color = Class_plot),alpha = 0.8) +
+    bubble_size_scale +
+  scale_color_manual(values = class_colors,name = "Class") +
+  facet_wrap(~temporal_category, nrow = 1) +
+  labs(x = NULL,y = "Family") +
+  guides(color = guide_legend(override.aes = list(size = 5, alpha = 1))) +
+  theme_bw() +
+  theme(legend.position = "bottom",
+    strip.text = element_text(size = 18),
+    axis.text.x = element_text(size = 18, angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 18),
+    axis.title.y = element_text(size = 20),
+    legend.title = element_text(size = 18),
+    legend.text = element_text(size = 15), 
+    strip.background = element_rect(colour = "black", fill = "white")
+  )
+
+Plot_taxonomy_bubble
+
+```
+
+### Plots for abundance shapes for the different categories
+
+```{r, results='hide', message=FALSE, warning=F}
+
+representative_asvs <- all_temporal %>%
+  dplyr::select(asv, ecosystem, temporal_category,
+         peak_abundance, prop_time_above_1,
+         n_events_above_1, mean_event_weeks_above_1,
+         max_event_weeks_above_1) %>%
+  arrange(temporal_category, ecosystem, desc(peak_abundance))
+
+# Filter 1-2 ASVs for each category picked from the above dataframe
+selected_asvs <- tibble(
+  Taxon = c("8fb136cf860905ec86a2f52528331b5c", 
+            "884e620df7de6b31ce2a405f381df74f", 
+            "bfe5483f68b2db801a4a971a2aeb6d51", 
+            "c1c435c1a7911f20fbb7c0c15bb3d407", 
+            "ea8c75bbc4c010469bfb3ce94616d12e"
+            #"00cc75372f60dd08b069962a3fa6218b"
+            ),
+  temporal_category = c("CRT", 
+                        "Transiently abundant", 
+                        "Recurrently abundant", 
+                        "Sustained abundance", 
+                        "Consistently abundant" 
+                        #"Rare"
+                        ),
+  origin = c("Coral Sea", 
+             "North Sea", 
+             "Coral Sea", 
+             "Kelp Forest", 
+             "Coral Sea"
+            #"Coral Sea" 
+             )
+)
+
+trajectories <- otu_long_rel %>%
+  inner_join(selected_asvs, by = c("Taxon", "origin"))
+
+occupancy.order <- c( "CRT", "Transiently abundant", "Recurrently abundant",
+                     "Sustained abundance", "Consistently abundant", "Rare")
+
+trajectories <- trajectories %>%
+  mutate(sampling_date = as.Date(sampling_date, format = "%d.%m.%Y"),
+         temporal_category = factor(temporal_category, levels = occupancy.order))
+
+trajectories <- trajectories %>%
+  group_by(temporal_category) %>%
+  mutate(
+    ASV_number = match(Taxon, unique(Taxon)),
+    line_type = ifelse(ASV_number == 1, "dashed", "solid")
+  ) %>%
+  ungroup()
+
+```
+
+#### Panels
+
+```{r, results='hide', message=FALSE, warning=F, fig_panels_trajectories, fig.width= 20, fig.height=5, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+Plot_category_shapes <- ggplot(
+  trajectories,
+  aes(x = sampling_date, y = Abundance, color = temporal_category, group = Taxon, linetype = line_type)
+) +
+  geom_line(linewidth = 1) +
+  geom_hline(yintercept = 0.01, linetype = "dashed",
+             linewidth = 0.8, color = "black") +
+  scale_color_manual(values = colors_occupancy) +
+  scale_y_continuous(labels = scales::percent) +
+  scale_x_date(breaks = as.Date(c("2024-06-01", "2025-02-01")), date_labels = "%Y-%m") +
+  facet_wrap(~temporal_category, nrow = 1) +
+  labs(x = NULL, y = "Relative abundance") +
+  theme_bw() +
+  theme(
+    legend.position = "none",
+    strip.text = element_text(size = 15),
+    axis.text.x = element_text(size = 15),
+    axis.text.y = element_text(size = 15),
+    axis.title.y = element_text(size = 18),
+    strip.background = element_rect(colour = "black", fill = "white")
+  )
+
+Plot_category_shapes
+
+```
+
+
+
+```{r, results='hide', message=FALSE, warning=F, fig_panel, fig.width=28, fig.height=40, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+#panel <- ggarrange(Plot_category_shapes, Plot_category_contribution, Plot_occupancy, Plot_peak_abundant, Plot_duration, nrow = 5, ncol = 1, common.legend = FALSE, legend="none")
+#panel
+
+# Cow plot
+library(cowplot)
+
+# 1. Extract legends BEFORE removing them from the plots
+
+ecosystem_legend <- cowplot::get_legend(
+  Plot_duration +
+    guides(color = guide_legend(override.aes = list(size = 14, alpha = 1)),
+      fill = guide_legend(override.aes = list(size = 14, alpha = 1))) +
+    theme(
+      legend.position = "bottom",
+      legend.box = "horizontal",
+      legend.title = element_text(size = 35),
+      legend.text = element_text(size = 32),
+      legend.key.size = unit(0.8, "cm"),
+      legend.spacing.x = unit(0.25, "cm")
+    )
+)
+
+bubble_size_legend <- cowplot::get_legend(
+  Plot_taxonomy_bubble +
+    guides(color = "none",
+      size = guide_legend(title = "Proportion of ASVs",
+        override.aes = list(alpha = 1))) +
+    theme(
+      legend.position = "bottom",
+      legend.title = element_text(size = 35),
+      legend.text = element_text(size = 32),
+      legend.key.size = unit(0.8, "cm"),
+      legend.spacing.x = unit(0.25, "cm")
+    )
+)
+
+bubble_class_legend <- cowplot::get_legend(
+  Plot_taxonomy_bubble +
+    guides(size = "none",
+      color = guide_legend( title = "Class",
+      override.aes = list(size = 14, alpha = 1) )) +
+    theme(legend.position = "bottom",
+      legend.title = element_text(size = 35),
+      legend.text = element_text(size = 32),
+      legend.key.size = unit(0.8, "cm"),
+      legend.spacing.x = unit(0.25, "cm")
+    )
+)
+
+# 2. Clean individual plots
+
+Plot_category_shapes_clean <- Plot_category_shapes +
+  labs(y = NULL) +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.x = element_text(size = 30),
+    axis.text.y = element_text(size = 30),
+    axis.ticks.x = element_line(linewidth = 1.2),
+    axis.ticks.x.length = unit(0.9, "cm"),
+    strip.text = element_text(size = 29, face = "bold"),
+    plot.margin = margin(5, 5, 5, 5)
+  )
+
+Plot_category_contribution_clean <- Plot_category_contribution +
+  labs(y = NULL) +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y = element_text(size = 30),
+    strip.text = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    plot.margin = margin(5, 5, 5, 5)
+  )
+
+Plot_occupancy_clean <- Plot_occupancy +
+  labs(y = NULL) +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y = element_text(size = 30),
+    strip.text = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    plot.margin = margin(5, 5, 5, 5)
+  )
+
+Plot_peak_clean <- Plot_peak_abundant +
+  labs(y = NULL) +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y = element_text(size = 30),
+    strip.text = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    plot.margin = margin(5, 5, 5, 5)
+  )
+
+Plot_duration_clean <- Plot_duration +
+  labs(y = NULL) +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y = element_text(size = 30),
+    strip.text = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    
+    # Remove legend so it does not shrink the panels
+    legend.position = "none",
+    
+    plot.margin = margin(5, 5, 5, 5)
+  )
+
+Plot_taxonomy_clean <- Plot_taxonomy_bubble +
+  labs(y = NULL, x = NULL) +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y = element_text(size = 30),
+    strip.text = element_blank(),
+
+    # Show ecosystem names
+    axis.text.x = element_text(
+      size = 30,
+      angle = 45,
+      hjust = 1
+    ),
+    axis.ticks.x = element_line(),
+
+    legend.position = "none",
+    plot.margin = margin(5, 5, 5, 5)
+  )
+
+Plot_turnover_clean <- Plot_turnover_box +
+  labs(y = NULL) +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y = element_text(size = 30),
+    strip.text = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    legend.position = "none",
+    plot.margin = margin(5, 5, 5, 5)
+  )
+
+# 3. Align all six plot panels
+
+aligned_plots <- cowplot::align_plots(
+  Plot_category_shapes_clean,
+  Plot_category_contribution_clean,
+  Plot_occupancy_clean,
+  Plot_peak_clean,
+  Plot_duration_clean,
+  Plot_turnover_clean,
+  Plot_taxonomy_clean,
+  align = "v",
+  axis = "l"
+)
+
+p_shapes       <- aligned_plots[[1]]
+p_contribution <- aligned_plots[[2]]
+p_occupancy    <- aligned_plots[[3]]
+p_peak         <- aligned_plots[[4]]
+p_duration     <- aligned_plots[[5]]
+p_turnover     <- aligned_plots[[6]]
+p_taxonomy     <- aligned_plots[[7]]
+
+# 4. Separate y-axis titles
+
+make_ytitle <- function(label) {
+  patchwork::wrap_elements(
+    grid::textGrob(
+      label,
+      rot = 90,
+      gp = grid::gpar(fontsize = 28)
+    )
+  )
+}
+
+ytitle_shapes <- make_ytitle("Relative\nabundance")
+ytitle_contribution <- make_ytitle("Summed relative\nabundance averaged\n over time")
+ytitle_occupancy <- make_ytitle("Temporal occupancy\nabove 1%")
+ytitle_peak <- make_ytitle("Maximum relative\nabundance per ASV")
+ytitle_duration <- make_ytitle("Maximum event\nduration (weeks)")
+ytitle_turnover <- make_ytitle("Contribution to\ncommunity turnover")
+
+# 5. Construct aligned rows
+
+left_width <- 0.055
+
+row_shapes <- ytitle_shapes + patchwork::wrap_elements(full = p_shapes) +
+  plot_layout(widths = c(left_width, 1))
+
+row_contribution <- ytitle_contribution + patchwork::wrap_elements(full = p_contribution) +
+  plot_layout(widths = c(left_width, 1))
+
+row_occupancy <- ytitle_occupancy + patchwork::wrap_elements(full = p_occupancy) +
+  plot_layout(widths = c(left_width, 1))
+
+row_peak <- ytitle_peak + patchwork::wrap_elements(full = p_peak) +
+  plot_layout(widths = c(left_width, 1))
+
+row_duration <- ytitle_duration + patchwork::wrap_elements(full = p_duration) +
+  plot_layout(widths = c(left_width, 1))
+
+row_turnover <- ytitle_turnover + patchwork::wrap_elements(full = p_turnover) +
+  plot_layout(widths = c(left_width, 1))
+
+row_taxonomy <- patchwork::plot_spacer() + patchwork::wrap_elements(full = p_taxonomy) +
+  plot_layout(widths = c(left_width, 1))
+
+# 6. Main figure
+
+main_figure <- row_shapes /
+  row_contribution /
+  row_occupancy /
+  row_peak /
+  row_duration /
+  row_turnover /
+  row_taxonomy +
+  plot_layout(heights = c(1, 1, 1, 1, 1, 1, 2.5))
+
+taxonomy_legends <- cowplot::plot_grid(
+  bubble_size_legend,
+  bubble_class_legend,
+  nrow = 2
+)
+
+all_legends <- cowplot::plot_grid(
+  ecosystem_legend, taxonomy_legends,
+  ncol = 1, rel_heights = c(1, 1))
+
+# 7. Final figure
+
+Final_temporal_figure <- cowplot::plot_grid(
+  main_figure,
+  all_legends,
+  ncol = 1,
+  rel_heights = c(1, 0.15)
+)
+
+Final_temporal_figure
+
+```
+
+### Statistical analyses
+
+```{r, results='hide', message=FALSE, warning=F}
+
+stats_data <- all_temporal %>%
+  filter(temporal_category != "Rare")
+
+# Comparison of ecosystems within each category
+KW_peak_ecosystem <- stats_data %>%
+  group_by(temporal_category) %>%
+  kruskal_test(peak_abundance ~ ecosystem)
+
+Pairwise_peak_ecosystem <- stats_data %>%
+  group_by(temporal_category) %>%
+  pairwise_wilcox_test(
+    peak_abundance ~ ecosystem,
+    p.adjust.method = "BH"
+  )
+
+KW_occupancy_ecosystem <- stats_data %>%
+  group_by(temporal_category) %>%
+  kruskal_test(prop_time_above_1 ~ ecosystem)
+
+Pairwise_occupancy_ecosystem <- stats_data %>%
+  group_by(temporal_category) %>%
+  pairwise_wilcox_test(
+    prop_time_above_1 ~ ecosystem,
+    p.adjust.method = "BH"
+  )
+
+KW_duration_ecosystem <- stats_data %>%
+  group_by(temporal_category) %>%
+  kruskal_test(max_event_weeks_above_1 ~ ecosystem)
+
+Pairwise_duration_ecosystem <- stats_data %>%
+  group_by(temporal_category) %>%
+  pairwise_wilcox_test(
+    max_event_weeks_above_1 ~ ecosystem,
+    p.adjust.method = "BH"
+  )
+
+KW_turnover_ecosystem <- turnover_contribution %>%
+  filter(temporal_category != "Rare") %>%
+  group_by(temporal_category) %>%
+  kruskal_test(contribution ~ ecosystem)
+
+Pairwise_turnover_ecosystem <- turnover_contribution %>%
+  filter(temporal_category != "Rare") %>%
+  group_by(temporal_category) %>%
+  pairwise_wilcox_test(
+    contribution ~ ecosystem,
+    p.adjust.method = "BH"
+  )
+
+KW_peak_ecosystem
+Pairwise_peak_ecosystem
+
+KW_occupancy_ecosystem
+Pairwise_occupancy_ecosystem
+
+KW_duration_ecosystem
+Pairwise_duration_ecosystem
+
+KW_turnover_ecosystem
+Pairwise_turnover_ecosystem
+
+# => all non-significant, so same patterns across ecosystems withine each category
+
+# Overview of duration and peak abundance
+summary_values <- all_temporal %>%
+  filter(temporal_category != "Rare") %>%
+  group_by(ecosystem, temporal_category) %>%
+  summarise(
+    n = n(),
+    mean_peak = mean(peak_abundance, na.rm = TRUE),
+    sd_peak = sd(peak_abundance, na.rm = TRUE),
+    mean_duration = mean(max_event_weeks_above_1, na.rm = TRUE),
+    sd_duration = sd(max_event_weeks_above_1, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    peak = paste0(
+      round(mean_peak * 100, 1), " ± ",
+      round(sd_peak * 100, 1), "%"
+    ),
+    duration = paste0(
+      round(mean_duration, 1), " ± ",
+      round(sd_duration, 1), " weeks"
+    )
+  )
+summary_values
+
+```
+
+### Extract sequences of consistently abundant ASVs for BLAST search
+```{r, results='hide', message=FALSE, warning=F}
+
+ids <- all_temporal %>%
+  filter(temporal_category == "Consistently abundant") %>%
+  distinct(asv, ecosystem)
+
+seqs_consistent <- refseq(Data.c_big)[ids$asv]
+
+names(seqs_consistent) <- paste0(
+  ids$ecosystem, "_", seq_along(seqs_consistent), "_", ids$asv
+)
+
+Biostrings::writeXStringSet(
+  seqs_consistent,
+  "consistently_abundant_ASVs.fasta"
+)
+
+data.frame(
+  ASV = names(seqs_consistent),
+  length_bp = Biostrings::width(seqs_consistent)
+)
+
+
+```
+
+### Look at results
+
+```{r, results='hide', message=FALSE, warning=F}
+
+blast <- read.csv(file.path(inwd, "CF4TDTPF016-Alignment-HitTable(1).csv"), header = FALSE)
+
+colnames(blast) <- c(
+  "query", "accession", "identity", "alignment_length",
+  "mismatches", "gap_opens", "q_start", "q_end",
+  "s_start", "s_end", "evalue", "bit_score"
+)
+
+idx <- which(blast$query == "Pelagibacteraceae_NS_KF")
+blast$query[idx[1:500]] <- "Pelagibacteraceae_NS_KF_1"
+blast$query[idx[501:1000]] <- "Pelagibacteraceae_NS_KF_2"
+
+blast %>%
+  dplyr::count(query) %>%
+  dplyr::arrange(query)
+
+blast %>%
+  dplyr::group_by(query) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    max_identity = max(identity),
+    n_100 = sum(identity == 100),
+    n_99plus = sum(identity >= 99),
+    .groups = "drop"
+  )
+
+
+blast_exact <- blast %>%
+  dplyr::filter(identity == 100) %>%
+  dplyr::select(query, accession, identity, alignment_length)
+
+blast_accessions <- blast_exact %>%
+  dplyr::distinct(query, accession)
+```
+
+#### All consistent ASVs with 100% matches
+
+```{r, results='hide', message=FALSE, warning=F}
+
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(xml2)
+library(rentrez)
+library(stringr)
+
+# ============================================================
+# 1. Select exact, full-query BLAST matches
+# ============================================================
+
+# ============================================================
+# 1. Select exact full-query BLAST matches
+# ============================================================
+
+query_lengths <- blast %>%
+  dplyr::group_by(query) %>%
+  dplyr::summarise(
+    query_length = max(q_end),
+    .groups = "drop"
+  )
+
+blast_exact <- blast %>%
+  dplyr::left_join(query_lengths, by = "query") %>%
+  dplyr::filter(
+    identity == 100,
+    mismatches == 0,
+    gap_opens == 0,
+    q_start == 1,
+    q_end == query_length
+  ) %>%
+  dplyr::distinct(query, accession)
+
+blast_exact %>%
+  dplyr::count(query)
+
+# ============================================================
+# 2. Unique accessions and batches
+# ============================================================
+
+accessions <- unique(blast_exact$accession)
+
+accession_batches <- split(
+  accessions,
+  ceiling(seq_along(accessions) / 100)
+)
+
+# ============================================================
+# 3. Functions to retrieve GenBank metadata
+# ============================================================
+
+get_qualifier <- function(record, field) {
+  nodes <- xml_find_all(
+    record,
+    paste0(
+      ".//GBFeature[GBFeature_key='source']",
+      "//GBQualifier[GBQualifier_name='", field,
+      "']/GBQualifier_value"
+    )
+  )
+  if (length(nodes) == 0) return(NA_character_)
+  paste(xml_text(nodes), collapse = "; ")
+}
+
+extract_metadata <- function(x) {
+  doc <- read_xml(x)
+  records <- xml_find_all(doc, ".//GBSeq")
+
+  map_dfr(records, function(rec) {
+
+    get_text <- function(path) {
+      node <- xml_find_first(rec, path)
+      if (length(node) == 0) return(NA_character_)
+      xml_text(node)
+    }
+
+    tibble(
+      accession = get_text("./GBSeq_accession-version"),
+      description = get_text("./GBSeq_definition"),
+      organism = get_text("./GBSeq_organism"),
+      isolation_source = get_qualifier(rec, "isolation_source"),
+      geo_loc_name = get_qualifier(rec, "geo_loc_name"),
+      country = get_qualifier(rec, "country"),
+      collection_date = get_qualifier(rec, "collection_date"),
+      lat_lon = get_qualifier(rec, "lat_lon"),
+      host = get_qualifier(rec, "host")
+    )
+  })
+}
+
+# ============================================================
+# 4. Retrieve all metadata from NCBI in batches
+# ============================================================
+
+# Unique accessions
+#accessions <- unique(blast_exact$accession)
+
+# Split into batches of 100
+#accession_batches <- split(
+#  accessions,
+#  ceiling(seq_along(accessions) / 100)
+#)
+
+# Post each batch separately
+#posted <- purrr::map(
+#  accession_batches,
+#  function(ids) {
+#    message("Posting ", length(ids), " accessions...")
+
+#    hist <- rentrez::entrez_post(
+#      db = "nuccore",
+#      id = ids
+#    )
+
+#    Sys.sleep(0.34)
+
+#    hist
+#  }
+#)
+
+# Retrieve GenBank records for each batch
+#metadata_list <- purrr::map(
+#  posted,
+#  function(hist) {
+
+#    x <- rentrez::entrez_fetch(
+#      db = "nuccore",
+ #     web_history = hist,
+  #    rettype = "gb",
+   #   retmode = "xml"
+    #)
+
+    #Sys.sleep(0.34)
+
+  #  extract_metadata(x)
+  #}
+#)
+
+# Combine everything
+#metadata <- dplyr::bind_rows(metadata_list) %>%
+#  dplyr::distinct(accession, .keep_all = TRUE)
+
+# Check that it worked
+#dim(metadata)
+
+#metadata %>%
+#  dplyr::select(
+#    accession,
+#    description,
+#    isolation_source,
+#    geo_loc_name,
+#    country
+#  ) %>%
+ # head(10)
+
+#metadata <- dplyr::bind_rows(metadata_list) %>%
+#  dplyr::distinct(accession, .keep_all = TRUE)
+
+# Save retrieved NCBI metadata so it does not need to be downloaded again
+#saveRDS(metadata, "NCBI_metadata_exact_matches.rds")
+
+metadata <- readRDS(file.path(inwd, "NCBI_metadata_exact_matches.rds"))
+
+# ============================================================
+# 5. Join metadata back to your ASVs
+# ============================================================
+
+blast_metadata <- blast_exact %>%
+  dplyr::left_join(
+    metadata,
+    by = "accession"
+  )
+
+
+# ============================================================
+# 6. Inspect the actual NCBI isolation-source terminology
+# ============================================================
+
+isolation_source_counts <- blast_metadata %>%
+  dplyr::count(query, isolation_source, sort = TRUE)
+
+# ============================================================
+# 7. Classify environments using the raw NCBI metadata
+# ============================================================
+
+blast_metadata <- blast_metadata %>%
+  dplyr::mutate(
+    environment = dplyr::case_when(
+
+      # Natural marine water
+      !is.na(isolation_source) &
+        grepl(
+          "seawater|sea water|marine water|ocean water|coastal water|surface seawater|open ocean|water column",
+          isolation_source,
+          ignore.case = TRUE
+        ) ~ "Marine water",
+
+      # Sediment
+      !is.na(isolation_source) &
+        grepl(
+          "sediment|seafloor|bottom sediment|marine sediment",
+          isolation_source,
+          ignore.case = TRUE
+        ) ~ "Sediment",
+
+      # Coral-associated
+      !is.na(isolation_source) &
+        grepl(
+          "coral tissue|coral mucus|coral holobiont",
+          isolation_source,
+          ignore.case = TRUE
+        ) ~ "Coral-associated",
+
+      # Aquarium / experimental
+      !is.na(isolation_source) &
+        grepl(
+          "aquarium|tank|mesocosm|microcosm",
+          isolation_source,
+          ignore.case = TRUE
+        ) ~ "Aquarium/experimental",
+
+      # Other host-associated samples
+      !is.na(host) ~ "Host-associated",
+
+      TRUE ~ "Unknown/other"
+    )
+  )
+
+
+# ============================================================
+# 8. Check environmental classification
+# ============================================================
+
+environment_counts <- blast_metadata %>%
+  dplyr::count(query, environment, sort = TRUE)
+
+# ============================================================
+# 9. Extract natural marine-water records
+# ============================================================
+
+natural_water_records <- blast_metadata %>%
+  dplyr::filter(environment == "Marine water") %>%
+  dplyr::select(
+    query,
+    accession,
+    organism,
+    description,
+    isolation_source,
+    geo_loc_name,
+    country,
+    collection_date,
+    lat_lon
+  ) %>%
+  dplyr::arrange(query, geo_loc_name)
+
+# ============================================================
+# 10. Summary for each ASV
+# ============================================================
+
+ASV_environment_summary <- blast_metadata %>%
+  dplyr::group_by(query) %>%
+  dplyr::summarise(
+    n_exact_matches = dplyr::n_distinct(accession),
+    n_marine_water = dplyr::n_distinct(accession[environment == "Marine water"]),
+    n_sediment = dplyr::n_distinct(accession[environment == "Sediment"]),
+    n_coral = dplyr::n_distinct(accession[environment == "Coral-associated"]),
+    n_host = dplyr::n_distinct(accession[environment == "Host-associated"]),
+    n_aquarium = dplyr::n_distinct(accession[environment == "Aquarium/experimental"]),
+    n_unknown = dplyr::n_distinct(accession[environment == "Unknown/other"]),
+    .groups = "drop"
+  )
+
+ASV_environment_summary
+
+
+# ============================================================
+# 11. Summarise natural marine locations for each ASV
+# ============================================================
+
+natural_water_summary <- natural_water_records %>%
+  dplyr::group_by(query) %>%
+  dplyr::summarise(
+    n_natural_water_records = dplyr::n_distinct(accession),
+    n_locations = dplyr::n_distinct(geo_loc_name[!is.na(geo_loc_name)]),
+    locations = paste(
+      sort(unique(geo_loc_name[!is.na(geo_loc_name)])),
+      collapse = "; "
+    ),
+    .groups = "drop"
+  )
+
+# ============================================================
+# 12. ASV x geographic location
+# ============================================================
+
+ASV_location_summary <- natural_water_records %>%
+  dplyr::filter(!is.na(geo_loc_name)) %>%
+  dplyr::count(query, geo_loc_name, sort = TRUE)
+
+# ============================================================
+# 13. Detailed table for manual checking
+# ============================================================
+
+metadata_check <- blast_metadata %>%
+  dplyr::select(
+    query,
+    accession,
+    organism,
+    description,
+    isolation_source,
+    geo_loc_name,
+    country,
+    collection_date,
+    host,
+    environment
+  ) %>%
+  dplyr::arrange(query, environment, geo_loc_name)
+
+
+# ============================================================
+# 14. Save results
+# ============================================================
+
+write.csv(
+  blast_metadata,
+  "consistent_ASVs_NCBI_metadata.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  ASV_environment_summary,
+  "consistent_ASVs_environment_summary.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  natural_water_records,
+  "consistent_ASVs_natural_water_records.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  natural_water_summary,
+  "consistent_ASVs_natural_water_summary.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  ASV_location_summary,
+  "consistent_ASVs_location_summary.csv",
+  row.names = FALSE
+)
+
+```
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# 1. How many records have useful environmental metadata?
+metadata %>%
+  summarise(
+    n = n(),
+    source = sum(!is.na(isolation_source)),
+    location = sum(!is.na(geo_loc_name)),
+    country = sum(!is.na(country))
+  )
+
+# 2. What are the main isolation sources?
+metadata %>%
+  dplyr::count(isolation_source, sort = TRUE) %>%
+  print(n = 50)
+
+# 3. What environments occur for each of your ASVs?
+environment_by_ASV <- blast_metadata %>%
+  dplyr::count(query, isolation_source, sort = TRUE)
+
+
+blast_metadata <- blast_metadata %>%
+  dplyr::mutate(
+    environment = dplyr::case_when(
+      !is.na(isolation_source) &
+        grepl(
+          "seawater|sea water|marine water|ocean water|coastal water|surface seawater|open ocean|water column",
+          isolation_source,
+          ignore.case = TRUE
+        ) ~ "Marine water",
+
+      !is.na(isolation_source) &
+        grepl(
+          "sediment|seafloor|bottom sediment|marine sediment",
+          isolation_source,
+          ignore.case = TRUE
+        ) ~ "Sediment",
+
+      !is.na(isolation_source) &
+        grepl(
+          "coral tissue|coral mucus|coral holobiont",
+          isolation_source,
+          ignore.case = TRUE
+        ) ~ "Coral-associated",
+
+      !is.na(isolation_source) &
+        grepl(
+          "aquarium|tank|mesocosm|microcosm",
+          isolation_source,
+          ignore.case = TRUE
+        ) ~ "Aquarium/experimental",
+
+      !is.na(host) ~ "Host-associated",
+
+      TRUE ~ "Unknown/other"
+    )
+  )
+
+environment_counts <- blast_metadata %>%
+  dplyr::count(query, environment, sort = TRUE)
+
+# Key result
+natural_water_records <- blast_metadata %>%
+  dplyr::filter(environment == "Marine water") %>%
+  dplyr::select(
+    query, accession, organism, description,
+    isolation_source, geo_loc_name, country,
+    collection_date, lat_lon
+  ) %>%
+  dplyr::arrange(query, geo_loc_name)
+
+# Summary
+ASV_environment_summary <- blast_metadata %>%
+  dplyr::group_by(query) %>%
+  dplyr::summarise(
+    n_exact_matches = dplyr::n_distinct(accession),
+    n_marine_water = dplyr::n_distinct(accession[environment == "Marine water"]),
+    n_sediment = dplyr::n_distinct(accession[environment == "Sediment"]),
+    n_coral = dplyr::n_distinct(accession[environment == "Coral-associated"]),
+    n_host = dplyr::n_distinct(accession[environment == "Host-associated"]),
+    n_aquarium = dplyr::n_distinct(accession[environment == "Aquarium/experimental"]),
+    n_unknown = dplyr::n_distinct(accession[environment == "Unknown/other"]),
+    .groups = "drop"
+  )
+
+ASV_environment_summary
+
+# These six consistently abundant ASVs have identical 16S rRNA gene sequence matches from geographically diverse natural marine waters
+
+```
+
+#### Casp-alpha2
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# ============================================================
+# Cast-alpha2: investigate closest NCBI matches
+# ============================================================
+
+# 1. Get the closest BLAST hits
+casp_hits <- blast %>%
+  dplyr::filter(query == "Cast_alpha2_CS") %>%
+  dplyr::arrange(
+    dplyr::desc(identity),
+    dplyr::desc(bit_score)
+  ) %>%
+  dplyr::distinct(accession, .keep_all = TRUE) %>%
+  dplyr::slice_head(n = 20)
+
+# Inspect the closest matches
+casp_hits %>%
+  dplyr::select(
+    query,
+    accession,
+    identity,
+    alignment_length,
+    mismatches,
+    q_start,
+    q_end,
+    evalue,
+    bit_score
+  )
+
+# ============================================================
+# 2. Retrieve NCBI metadata for these 20 accessions
+# ============================================================
+
+casp_accessions <- unique(casp_hits$accession)
+
+casp_xml <- rentrez::entrez_fetch(
+  db = "nuccore",
+  id = casp_accessions,
+  rettype = "gb",
+  retmode = "xml"
+)
+
+casp_metadata <- extract_metadata(casp_xml) %>%
+  dplyr::distinct(accession, .keep_all = TRUE)
+
+# ============================================================
+# 3. Join BLAST similarity + NCBI metadata
+# ============================================================
+
+casp_closest <- casp_hits %>%
+  dplyr::left_join(
+    casp_metadata,
+    by = "accession"
+  ) %>%
+  dplyr::select(
+    query,
+    accession,
+    identity,
+    alignment_length,
+    evalue,
+    bit_score,
+    organism,
+    description,
+    isolation_source,
+    geo_loc_name,
+    country,
+    collection_date,
+    lat_lon,
+    host
+  ) %>%
+  dplyr::arrange(
+    dplyr::desc(identity),
+    dplyr::desc(bit_score)
+  )
+
+# ============================================================
+# 4. View the closest matches
+# ============================================================
+
+# Also print a compact version
+casp_closest %>%
+  dplyr::select(
+    accession,
+    identity,
+    organism,
+    isolation_source,
+    geo_loc_name,
+    country
+  )
+
+write.csv(
+  casp_closest,
+  "Casp_alpha2_closest_NCBI_matches.csv",
+  row.names = FALSE
+)
+
+# Casp-alpha2 ASV had no close database match (maximum identity 96.7%), although its closest relatives were predominantly associated with marine environments
+# Poorly characterized marine lineage?
+
+```
+
+### Check Casp-alpha2 in phylogenetic tree
+```{r, results='hide', message=FALSE, warning=F}
+
+target_asv <- "ea8c75bbc4c010469bfb3ce94616d12e"
+
+# Find tip number
+tip_number <- which(rooted_tree$tip.label == target_asv)
+
+# Find immediate parent node
+parent_node <- rooted_tree$edge[
+  rooted_tree$edge[, 2] == tip_number, 1
+]
+
+# Extract the clade containing your ASV
+subtree <- ape::extract.clade(rooted_tree, parent_node)
+
+# Show ASVs in the same clade
+subtree$tip.label
+
+
+# Extract taxonomy from phyloseq
+tax <- as.data.frame(
+  as(phyloseq::tax_table(Data.c), "matrix")
+)
+
+# Get taxonomic assignments of related ASVs
+related_taxonomy <- tax[
+  subtree$tip.label,
+  c("Domain", "Phylum", "Class",
+    "Order", "Family", "Genus"),
+  drop = FALSE
+]
+
+related_taxonomy
+
+```

@@ -1,0 +1,260 @@
+---
+title: "AquaTS_all_TimeDecay"
+author: "Nicolai Verbücheln"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "output_TimeDecay", "figures_rMD"), "/"))
+  
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("dplyr", "vegan", "phyloseq", "ggplot2", "broom", "car", "rstatix")
+lapply(packages, require, character.only = TRUE)
+
+
+# Define input and output directories
+inwd <- here("Data Submission", "Processed sequence data")
+outwd <- here("results", "output_TimeDecay")
+rdswd <- here("results", "RDS files")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+Data.c <- readRDS(file.path(rdswd, "Data.c_filtered2.rds"))
+metadata <- readRDS(file.path(rdswd, "metadata2.rds"))
+
+```
+
+### Parameters to group by for analyses and plotting
+
+```{r, results='hide', message=FALSE, warning=F}
+
+origin.order<- c("Coral Sea", "North Sea", "Kelp Forest")
+
+colors.all <- scale_color_manual(name = "ecosystem", values = c("North Sea" = "#3288BD",
+  "Kelp Forest" = "#FDAE61",
+  "Coral Sea" = "#66C2A5"))
+
+fills.all <- scale_fill_manual(name = "ecosystem", values = c(
+  "North Sea" = "#3288BD",
+  "Kelp Forest" = "#FDAE61",
+  "Coral Sea" = "#66C2A5"
+))
+
+date.order <- metadata$sampling_date
+
+```
+
+#### Time-decay plot
+##### Aitchison distance
+
+```{r, message=FALSE, warning=F}
+
+metadata2 <- metadata %>%
+  as.data.frame() 
+names(metadata2)[names(metadata2) == "Site"] <- "SampleID"
+
+samples_all <- metadata2
+samples_all$week <- gsub("^w", "", samples_all$week)
+samples_all$week <- as.numeric(samples_all$week)
+samples_all$SampleID <- rownames(samples_all)
+samples_all_df <- as.data.frame(as.matrix(samples_all))
+samples_all_df$week <- as.numeric(samples_all_df$week)
+samples_all_df <- samples_all_df %>%
+  mutate(
+    week = if_else(year == 2025, as.integer(week) + 52, week)
+  )
+samples_all <- samples_all_df
+
+# Input data for analysis
+#counts_all <- as.data.frame(t(OBJS1rclr))
+#counts_all <- as.data.frame(OBJS1rclr@otu_table)
+#OBJS1rclr <- microbiome::transform(Data.c, transform= "rclr")
+otu_mat <- as(otu_table(Data.c), "matrix")
+
+# Ensure samples are rows
+if (taxa_are_rows(Data.c)) {
+  otu_mat <- t(otu_mat)
+}
+
+OBJS1rclr <- vegan::decostand(otu_mat, method = "rclr",
+  impute = TRUE)
+dimnames(OBJS1rclr) <- dimnames(otu_mat)
+counts_all <- data.frame(OBJS1rclr)
+
+
+# Define a function to extract and modify data
+prep_data <- function(dataset, origin) {
+  
+  # Since there is a problem with the phyloseq object, this code had to be slightly changed
+  t_counts <- data.frame(t(dataset))
+  
+  # Extract data for specific tank
+  counts_tank <- t_counts %>% dplyr::select(contains(origin))
+  
+  # Transpose data
+  t_counts_tank <- t(counts_tank)
+
+  # Generate aitchison distance
+  aiPA_tank <- t_counts_tank %>% stats::dist()
+  
+  # Tidy up
+  ailPA_tank <- aiPA_tank %>%  broom::tidy()
+  names(ailPA_tank) <- c('row', 'column', 'value') 
+  ailPA_tank$row <- as.character(ailPA_tank$row)  
+  ailPA_tank$column <- as.character(ailPA_tank$column)  
+  
+  # Create final dataframe
+  ail2PA_tank <- ailPA_tank %>%
+
+  dplyr::rename(SampleID=row)%>%
+
+  dplyr::inner_join(samples_all, by="SampleID")%>%
+
+  dplyr::rename(Date1=week)%>%
+
+  dplyr::select(-SampleID) %>%
+
+  dplyr::rename(SampleID=column)%>%
+
+  dplyr::inner_join(samples_all, by="SampleID")%>%
+
+  dplyr::rename(Date2= week)%>%
+
+  dplyr::select(-SampleID)%>% #keep date information
+
+  mutate(Lag= Date2-Date1)%>% #calculate the lag between two dates (sampling timepoints)
+
+  filter(Lag>0)
+
+  
+  # Return the result
+  return(ail2PA_tank)
+  
+}
+
+ail2PA_coralsea <- prep_data(counts_all, "shark")
+ail2PA_NS <- prep_data(counts_all, "cod")
+ail2PA_kelpforest <- prep_data(counts_all, "seaweed")
+
+
+timedecay_all <- bind_rows(
+  ail2PA_coralsea,
+  ail2PA_NS,
+  ail2PA_kelpforest
+) %>%
+  mutate(
+    origin.x = factor(
+      origin.x,
+      levels = c("Coral Sea", "North Sea", "Kelp Forest")
+    )
+  )
+
+Timedecay_all <- ggplot(
+  timedecay_all,
+  aes(x = factor(Lag), y = value, color = origin.x, fill = origin.x)
+) +
+  geom_point(shape = 21, size = 1) +
+  geom_boxplot(outlier.size = 0.8, alpha = 0.4) +
+  facet_wrap(~origin.x, ncol = 1) +
+  scale_x_discrete(breaks = seq(0, 72, by = 8)) +
+  colors.all +
+  fills.all +
+  theme_bw() +
+  theme(
+    legend.position = "none",
+    strip.text = element_text(size = 36, face = "bold"),
+    strip.background = element_rect(colour = "black", fill = "white"),
+    axis.title.x = element_text(size = 45),
+    axis.text.x = element_text(size = 40),
+    axis.title.y = element_text(size = 45),
+    axis.text.y = element_text(size = 40)
+  ) +
+  ylab("Aitchison distance") +
+  xlab("Temporal distance (weeks)")
+
+```
+
+
+```{r fig.height=6, message=FALSE, warning=FALSE, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600, fig_timedecay, fig.width=13, fig.height=26, results='hide'}
+
+Timedecay_all
+
+```
+
+
+
+# Testing significance
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+shapiro_results <- timedecay_all %>%
+  group_by(origin.x) %>%
+  summarise(
+    shapiro_p = shapiro.test(value)$p.value,
+    .groups = "drop"
+  )
+print(shapiro_results)
+
+leveneTest(value ~ origin.x, data = timedecay_all)
+
+# Welch ANOVA
+oneway.test(value ~ origin.x, data = timedecay_all)
+
+
+# Kruskal-Wallis
+kruskal.test(value ~ origin.x, data = timedecay_all)
+gh <- games_howell_test(value ~ origin.x, data = timedecay_all)
+print(gh)
+
+pairwise_results <- timedecay_all %>%
+  pairwise_wilcox_test(
+    value ~ origin.x,
+    p.adjust.method = "BH"
+  )
+print(pairwise_results)
+
+#write_xlsx(pairwise_results, "AlphaDiv_pairwisecomparison.xlsx")
+
+Timedecay_info <- timedecay_all %>%
+  group_by(origin.x) %>%
+  summarise(mean = mean(value),
+            sd   = sd(value),
+            min  = min(value),
+            max = max(value))
+
+
+```

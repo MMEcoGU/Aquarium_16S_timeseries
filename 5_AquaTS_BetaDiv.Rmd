@@ -1,0 +1,235 @@
+---
+title: "AquaTS_all_BetaDiv"
+author: "Nicolai Verbücheln"
+date: '`r Sys.Date()`'
+output:
+  html_document:
+    fig_caption: yes
+    fig_format: "html"
+---
+
+```{r setup, include=FALSE}
+library(here)
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  fig.path = paste0(here("results", "output_BetaDiv", "figures_rMD"), "/")
+)
+```
+
+### Standardtasks at the beginning
+
+```{r results="hide"}
+rm(list=ls()) #remove ALL objects 
+cat("\014") # clear console window prior to new run
+Sys.setenv(LANG = "en") #Let's keep stuff in English
+Sys.setenv("R_REMOTES_NO_ERRORS_FROM_WARNINGS"=TRUE)
+Sys.setlocale("LC_ALL")
+set.seed(12345)
+options(scipen = 999)
+options(dplyr.summarise.inform = FALSE)
+```
+
+### Libraries and paths
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+packages <- c("dplyr", "vegan", "phyloseq", "data.table", "ggplot2", "scales", "pairwiseAdonis")
+lapply(packages, require, character.only = TRUE)
+
+inwd <- here("Data Submission", "Processed sequence data")
+outwd <- here("results", "output_BetaDiv")
+rdswd <- here("results", "RDS files")
+
+# Create output directory if it does not exist
+dir.create(outwd, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+## Data preparation
+### Input Data
+
+```{r, results='hide', message=FALSE, warning=FALSE}
+
+# Import filtered phyloseq object and metadata
+Data.c <- readRDS(file.path(rdswd, "Data.c_filtered2.rds"))
+metadata <- readRDS(file.path(rdswd, "metadata2.rds"))
+
+```
+
+### Parameters to group by for analyses and plotting
+
+```{r, results='hide', message=FALSE, warning=F}
+
+origin.order<- c("Coral Sea", "North Sea", "Kelp Forest")
+
+colors.all <- scale_color_manual(name = "ecosystem", values = c("North Sea" = "#3288BD", "Kelp Forest" = "#FDAE61","Coral Sea" = "#66C2A5"))
+
+date.order <- metadata$sampling_date
+
+```
+
+
+## Beta diversity
+
+### Principal Coordination Analysis
+#### Data preparation - all samples
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# Extract OTU table
+otu_mat_big <- as(otu_table(Data.c), "matrix")
+
+# Ensure samples are rows
+if (taxa_are_rows(Data.c)) {
+  otu_mat_big <- t(otu_mat_big)
+}
+
+# rCLR transformation
+OBJS1rclr_big <- vegan::decostand(
+  otu_mat_big,
+  method = "rclr",
+  impute = TRUE
+)
+
+dimnames(OBJS1rclr_big) <- dimnames(otu_mat_big)
+
+# Aitchison distance
+OBJS1clrdist_big <- vegdist(OBJS1rclr_big, method = "euclidean")
+
+```
+
+```{r, results='hide', message=FALSE, warning=F}
+
+# betadisper is a multivariate analogue of Levene's test for homogeneity of variances
+# This procedure has latterly been used as a means of assessing beta diversity. 
+OBJS1clrdist_site <- vegan::betadisper(OBJS1clrdist_big, phyloseq::sample_data(Data.c)$origin, type= "centroid")
+
+#Examine eigenvalues and % prop. variance explained
+head(OBJS1clrdist_site$eig)
+
+# eigen values comparison between data including singletons (set1) and excluding them (set2)
+sapply(OBJS1clrdist_site$eig[1:5], function(x) x / sum(OBJS1clrdist_site$eig))
+
+#Scale axes and plot ordination
+clr1 <- (OBJS1clrdist_site$eig[1] / sum(OBJS1clrdist_site$eig))*100
+clr2 <- (OBJS1clrdist_site$eig[2] / sum(OBJS1clrdist_site$eig))*100
+
+OBJS1clrdist_site$centroids
+
+# extract the centroids and the site points in multivariate space.  
+centroids<- data.frame(grps= rownames(OBJS1clrdist_site$centroids), data.frame(OBJS1clrdist_site$centroids))
+vectors<- data.frame(group= OBJS1clrdist_site$group, data.frame(OBJS1clrdist_site$vectors ))
+vectors$group <- as.character(vectors$group)
+vectors$group <- factor(vectors$group)
+
+# rearrange sites for further plotting
+vectors<- vectors %>% arrange(sapply(group, function(y) which(y == origin.order)))
+
+# to create the lines from the centroids to each point we will put it in a format that ggplot can handle
+seg.data<- cbind(vectors[,1:3], centroids[rep(1:nrow(centroids), as.data.frame(table(vectors$group))$Freq),2:3])
+names(seg.data)<-c("group","v.PCoA1","v.PCoA2","PCoA1","PCoA2")
+
+# rowname to first columns for further plotting
+setDT(seg.data, keep.rownames = TRUE)[]
+
+colnames(seg.data)[1] <- "Site"
+meta <- metadata
+meta$Site <- rownames(meta)
+seg.data <- dplyr::left_join(seg.data, as.data.frame(meta), by = "Site")
+
+seg.data$sampling_date <- as.Date(seg.data$sampling_date, format = "%d.%m.%Y")
+
+seg.data <- seg.data %>%
+  arrange(sampling_date) %>%
+  mutate(
+    time_rank = as.numeric(factor(sampling_date, levels = sort(unique(sampling_date)))),
+    alpha_time = rescale(time_rank, to = c(1, 0.2))  # earlier = lighter
+  )
+seg.data$group <- as.character(seg.data$group)
+seg.data$group <- factor(seg.data$group)
+
+
+```
+
+```{r, results='hide', message=FALSE, warning=F, fig_PCoA, fig.width= 19, fig.height=20, dev=c("png", "jpeg", "postscript", "tiff", "pdf"), dpi=600}
+
+tank_colors <- c(
+  "North Sea" = "#3288BD",
+  "Kelp Forest" = "#FDAE61",
+  "Coral Sea" = "#66C2A5"
+)
+
+centroids_tanks <- subset(centroids, centroids$grps %in% c("Coral Sea", "North Sea", "Kelp Forest"))
+seg.data_tanks <- subset(seg.data, seg.data$group %in% c("Coral Sea", "North Sea", "Kelp Forest"))
+
+date_labels <- seg.data_tanks %>%
+  mutate(
+    year_month = format(sampling_date, "%Y-%m"),
+    month = as.numeric(format(sampling_date, "%m"))
+  ) %>%
+  filter(month %% 3 == 0) %>%
+  group_by(origin, year_month) %>%
+  slice_min(sampling_date, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  mutate(label = format(sampling_date, "%b %Y"))
+
+
+beta_sites<-ggplot() + 
+  geom_point(data = seg.data_tanks, 
+           aes(x = v.PCoA1, y = v.PCoA2, 
+               color = origin, 
+               alpha = sampling_date),
+           size = 7)+
+  labs(x = paste("PCoA 1 (", round(clr1[[1]],1), "%", ")", sep = ""),
+       y = paste("PCoA 2 (", round(clr2[[1]],1), "%", ")", sep = ""))+
+  coord_cartesian(xlim = c(-40, 50), ylim = c(-45, 32)) + # all samples
+  #coord_cartesian(xlim = c(-12, -5), ylim = c(-28, -15)) + # coral sea plus filters
+  #coord_cartesian(xlim = c(15, 65), ylim = c(-10, 20)) + # reeflat
+  #coord_cartesian(xlim = c(-25, -12), ylim = c(0, 30)) + # North Sea and kelp forest
+  theme_bw()+
+  scale_color_manual(name = "ecosystem", values = tank_colors) +
+  scale_alpha_continuous(
+    name = "Sampling time",
+    range = c(0.25, 1),
+    breaks = as.numeric(as.Date(c(
+      "2024-01-15",
+      "2024-10-01",
+      "2025-06-01"
+    ))),
+    labels = c("Jan 2024", "Oct 2024", "Jun 2025")
+  ) +
+  #guides(color = "none")+
+  theme(legend.position = "bottom",
+    legend.box = "vertical",
+    legend.title = element_text(size = 42),
+        legend.text = element_text(size = 36),
+        legend.key.size = unit(0.8, "cm"),
+        legend.spacing.x = unit(0.25, "cm"),
+        axis.title.x = element_text(size = 50),
+        axis.text.x = element_text(size = 50),
+        axis.title.y = element_text(size = 60),
+        axis.text.y = element_text(size = 50))
+beta_sites
+
+```
+
+
+#### Permutational analysis of variance (PERMANOVA)
+
+```{r, message=FALSE, warning=F}
+
+### Comparison between tanks
+
+# 1. Global PERMANOVA
+adonis2(OBJS1clrdist_big ~ origin,
+        data = as(sample_data(Data.c), "data.frame"),
+        permutations = 999)
+
+# 2. Pairwise comparisons
+pairwise.adonis(OBJS1clrdist_big,
+                sample_data(Data.c)$origin,
+                p.adjust.m = "BH",
+                perm = 999)
+
+```
